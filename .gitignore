@@ -1,0 +1,7 @@
+/.env
+/target/
+/web/node_modules/
+/web/dist/
+/result
+/materials/
+/campus/
