@@ -4,6 +4,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "demo": "vite --mode demo --strictPort",
     "build": "vite build"
   },
   "dependencies": {

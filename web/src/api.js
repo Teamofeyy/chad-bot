@@ -1,13 +1,17 @@
 export const telegram = window.Telegram?.WebApp;
 const initData = telegram?.initData;
 
-export const inTelegram = Boolean(initData);
+export const localPreview = import.meta.env.DEV && import.meta.env.MODE === 'demo';
+export const canOpenApp = localPreview || Boolean(initData);
+const preview = localPreview ? import('./preview.js') : null;
 const failed = 'Не удалось отправить. Проверь интернет и попробуй ещё раз.';
 
 export async function api(path, options = {}) {
   const headers = new Headers(options.headers);
   if (initData) headers.set('Authorization', `tma ${initData}`);
-  const response = await fetch(`/api${path}`, { ...options, headers, cache: 'no-store' });
+  const response = preview
+    ? (await preview).request(path, options)
+    : await fetch(`/api${path}`, { ...options, headers, cache: 'no-store' });
   if (!response.ok) {
     const error = await response.json().catch(() => ({}));
     throw Object.assign(new Error(error.message || 'Не удалось загрузить материалы.'), error, { status: response.status });
@@ -20,6 +24,7 @@ export async function json(path, options) {
 }
 
 export function upload(path, subject, topic, file, key, onProgress) {
+  if (preview) return preview.then((demo) => demo.upload(path, subject, topic, file, key, onProgress));
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     xhr.open('POST', `/api${path}?${new URLSearchParams({ subject, topic })}`);

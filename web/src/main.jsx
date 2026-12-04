@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { api, inTelegram, json, openExternal, telegram, upload } from './api';
+import { api, canOpenApp, json, localPreview, openExternal, telegram, upload } from './api';
 import { guide } from './guide';
 import './style.css';
 
@@ -13,7 +13,7 @@ const initialProposal = new URLSearchParams(window.location.search).get('proposa
 function App() {
   const [config, setConfig] = useState({ maxUploadBytes: 150_000_000 });
   const [isAdmin, setAdmin] = useState(false);
-  const [auth, setAuth] = useState(inTelegram ? 'waiting' : 'outside');
+  const [auth, setAuth] = useState(canOpenApp ? 'waiting' : 'outside');
   const [subjects, setSubjects] = useState([]);
   const [materials, setMaterials] = useState([]);
   const [catalog, setCatalog] = useState('waiting');
@@ -62,7 +62,7 @@ function App() {
     telegram?.onEvent?.('safeAreaChanged', updateInsets);
     telegram?.onEvent?.('contentSafeAreaChanged', updateInsets);
     json('/config').then(setConfig).catch(() => {});
-    if (inTelegram) signIn();
+    if (canOpenApp) signIn();
     return () => {
       telegram?.offEvent?.('safeAreaChanged', updateInsets);
       telegram?.offEvent?.('contentSafeAreaChanged', updateInsets);
@@ -111,6 +111,10 @@ function App() {
       </div>
     </header>
     <main className="container content" id="content">
+      {localPreview && <div className="preview-note">
+        <span>Локальный просмотр. Отправка в Telegram отключена.</span>
+        <a href={isAdmin ? './' : '?admin=1'}>{isAdmin ? 'Режим студента' : 'Режим администратора'}</a>
+      </div>}
       {isDeep && <button className="back" onClick={back}>Назад</button>}
       {active.name === 'catalog' && <>
         <Heading title="Материалы" subtitle="Лекции, практика и учебники для первокурсников." />
@@ -126,11 +130,12 @@ function App() {
       </>}
       {active.name === 'guideDetail' && <GuideDetail item={active.item} />}
       {active.name === 'offer' && <>
-        <Heading title="Предложить файл" subtitle="Выбери предмет и тему. Бот отправит файл администратору." />
+        <Heading title="Предложить файл" subtitle={localPreview ? 'Выбери предмет, тему и тестовый файл.' : 'Выбери предмет и тему. Бот отправит файл администратору.'} />
         <FileForm key="proposal-upload" {...formProps} preset={active.subject} onDone={() => navigate({ name: 'sent' }, true)} />
       </>}
       {active.name === 'sent' && <>
-        <Heading title="Файл отправлен" subtitle="Администратор получил предложение в Telegram." />
+        <Heading title={localPreview ? 'Форма проверена' : 'Файл отправлен'}
+          subtitle={localPreview ? 'Тестовый файл остался в браузере.' : 'Администратор получил предложение в Telegram.'} />
         <button className="button primary" onClick={() => navigate(screenRoot, true)}>К материалам</button>
       </>}
       {active.name === 'admin' && isAdmin && <>
@@ -279,7 +284,7 @@ function Download({ file, admin = false }) {
     }
   }
   return <div className="download">
-    {fallback ? <a href={fallback} target="_blank" rel="noreferrer" className="button secondary" onClick={() => {
+    {fallback ? <a href={fallback} download={file.filename} target="_blank" rel="noreferrer" className="button secondary" onClick={() => {
       window.setTimeout(() => setFallback(''), 0);
     }}>Открыть скачивание</a> : <button className="button secondary" disabled={waiting} onClick={prepare}>{waiting ? 'Готовим файл…' : label}</button>}
     {error && <span className="field-error" role="alert">{error}</span>}

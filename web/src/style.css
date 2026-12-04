@@ -131,3 +131,18 @@ h1, h2, strong, p, a { overflow-wrap: anywhere; }
 .gate { width: min(100%, 34rem); margin: 12vh auto 0; padding: 1.35rem; }
 .gate h1 { font-size: clamp(1.65rem, 7vw, 2.5rem); margin: .65rem 0 1rem; line-height: 1.13; }
 .gate > p { margin-top: 1rem; }
+
+.preview-note {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: .3rem .85rem;
+  padding: .65rem .8rem;
+  margin-bottom: 1.1rem;
+  border: 1px solid var(--border);
+  border-radius: .65rem;
+  background: var(--tint);
+  font-size: .875rem;
+}
+.preview-note a { font-weight: 650; }
