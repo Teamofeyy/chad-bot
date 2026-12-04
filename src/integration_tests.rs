@@ -1,0 +1,279 @@
+use std::sync::Mutex;
+
+use axum::{
+    body::{Bytes, to_bytes},
+    http::Request,
+};
+use futures_util::StreamExt;
+use sha2::{Digest, Sha256};
+use tower::ServiceExt;
+
+use super::*;
+
+const TOKEN: &str = "123:example";
+const TEXT: &str = "Командная работа\n\nЗаметки к лекции";
+
+fn telegram_header(id: i64) -> String {
+    let user = json!({"id": id, "first_name": "Анна"}).to_string();
+    let seconds = time::OffsetDateTime::now_utc().unix_timestamp().to_string();
+    let key = auth::mac(b"WebAppData", TOKEN.as_bytes());
+    let hash = auth::hex(&auth::mac(
+        &key,
+        format!("auth_date={seconds}\nuser={user}").as_bytes(),
+    ));
+    let signed = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("auth_date", &seconds)
+        .append_pair("user", &user)
+        .append_pair("hash", &hash)
+        .finish();
+    format!("tma {signed}")
+}
+
+async fn response_json(response: Response) -> Value {
+    let status = response.status();
+    let body = to_bytes(response.into_body(), 1_000_000).await.unwrap();
+    assert!(
+        status.is_success(),
+        "{status}: {}",
+        String::from_utf8_lossy(&body)
+    );
+    serde_json::from_slice(&body).unwrap()
+}
+
+async fn request(app: &Router, request: axum::http::request::Builder, body: Body) -> Response {
+    app.clone()
+        .oneshot(request.body(body).unwrap())
+        .await
+        .unwrap()
+}
+
+async fn proposal(app: &Router, id: Uuid, student: &str, filename: &str, input: Body) -> Response {
+    request(
+        app,
+        Request::post("/api/proposals?subject=teamwork&topic=Integration+topic")
+            .header(header::AUTHORIZATION, student)
+            .header("x-file-name", filename)
+            .header("idempotency-key", id.to_string()),
+        input,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL and RustFS services"]
+async fn proposal_delivery_publication_and_download() {
+    let client = reqwest::Client::new();
+    let db = Db::new(required("DATABASE_URL").unwrap()).unwrap();
+    db.migrate().await.unwrap();
+    let storage = Storage::new(
+        client.clone(),
+        Url::parse(&required("RUSTFS_ENDPOINT").unwrap()).unwrap(),
+        required("RUSTFS_BUCKET").unwrap(),
+        required("RUSTFS_ACCESS_KEY").unwrap(),
+        required("RUSTFS_SECRET_KEY").unwrap(),
+    )
+    .unwrap();
+    storage.prepare().await.unwrap();
+
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let mock = Router::new().route(
+        "/bot123:example/{method}",
+        post({
+            let calls = calls.clone();
+            move |Path(method): Path<String>, body: Bytes| async move {
+                calls.lock().unwrap().push((method, body));
+                Json(json!({"ok": true, "result": {"message_id": 127}}))
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let test_api = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async { axum::serve(listener, mock).await.unwrap() });
+    let base = Url::parse("https://mini.example.org/").unwrap();
+    let mut bot = Bot::new(client, TOKEN.into(), 42, base.clone());
+    bot.test_api = Some(test_api);
+    let api = routes(Arc::new(App {
+        auth: Auth::new(TOKEN, 42),
+        bot,
+        db,
+        storage,
+        base,
+        bot_url: "https://t.me/fixture_bot".into(),
+        uploads: Semaphore::new(1),
+        web: PathBuf::from("web/dist"),
+    }));
+    let student = telegram_header(100);
+    let other_student = telegram_header(101);
+    let admin = telegram_header(42);
+    let id = Uuid::new_v4();
+    let filename = "%D0%9B%D0%B5%D0%BA%D1%86%D0%B8%D1%8F.txt";
+    for _ in 0..2 {
+        let data =
+            response_json(proposal(&api, id, &student, filename, Body::from(TEXT)).await).await;
+        assert_eq!(data["id"], id.to_string());
+        assert_eq!(data["published"], false);
+    }
+    {
+        let calls = calls.lock().unwrap();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, "sendDocument");
+        let upload = String::from_utf8_lossy(&calls[0].1);
+        assert!(upload.contains("name=\"chat_id\"\r\n\r\n42\r\n"));
+        assert!(upload.contains(TEXT));
+        assert!(upload.contains(&format!("proposal={id}")));
+    }
+    let url = format!("/api/materials/{id}/link");
+    for owner in [&student, &other_student] {
+        assert_eq!(
+            request(
+                &api,
+                Request::put(&url).header(header::AUTHORIZATION, owner),
+                Body::empty()
+            )
+            .await
+            .status(),
+            StatusCode::NOT_FOUND
+        );
+    }
+    let publication = format!("/api/admin/materials/{id}");
+    for _ in 0..2 {
+        let data = response_json(
+            request(
+                &api,
+                Request::put(&publication)
+                    .header(header::AUTHORIZATION, &admin)
+                    .header(header::CONTENT_TYPE, "application/json"),
+                Body::from(r#"{"published":true}"#),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(data["id"], id.to_string());
+        assert_eq!(data["published"], true);
+    }
+    let catalog = response_json(
+        request(
+            &api,
+            Request::get("/api/materials").header(header::AUTHORIZATION, &other_student),
+            Body::empty(),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(
+        catalog
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|item| item["id"] == id.to_string())
+            .count(),
+        1
+    );
+    let reader = request(
+        &api,
+        Request::get(format!("/api/materials/{id}/text")).header(header::AUTHORIZATION, &student),
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(reader.status(), StatusCode::OK);
+    assert_eq!(to_bytes(reader.into_body(), 1000).await.unwrap(), TEXT);
+    let link = response_json(
+        request(
+            &api,
+            Request::put(&url).header(header::AUTHORIZATION, &other_student),
+            Body::empty(),
+        )
+        .await,
+    )
+    .await;
+    let download = Url::parse(link["url"].as_str().unwrap()).unwrap();
+    let relative = &download[url::Position::BeforePath..];
+    let response = request(
+        &api,
+        Request::get(relative).header(header::RANGE, "bytes=0-5"),
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::PARTIAL_CONTENT);
+    assert_eq!(
+        to_bytes(response.into_body(), 1000).await.unwrap(),
+        &TEXT.as_bytes()[..6]
+    );
+    response_json(
+        request(
+            &api,
+            Request::put(&publication)
+                .header(header::AUTHORIZATION, &admin)
+                .header(header::CONTENT_TYPE, "application/json"),
+            Body::from(r#"{"published":false}"#),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(
+        request(&api, Request::get(relative), Body::empty())
+            .await
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+
+    if let Ok(path) = env::var("MVP_TEST_LARGE_FILE") {
+        let id = Uuid::new_v4();
+        let file = tokio::fs::File::open(&path).await.unwrap();
+        let size = file.metadata().await.unwrap().len();
+        response_json(
+            proposal(
+                &api,
+                id,
+                &student,
+                "large.pptx",
+                Body::from_stream(ReaderStream::new(file)),
+            )
+            .await,
+        )
+        .await;
+        {
+            let calls = calls.lock().unwrap();
+            assert_eq!(calls.len(), 2);
+            assert_eq!(calls[1].0, "sendMessage");
+            let message: Value = serde_json::from_slice(&calls[1].1).unwrap();
+            assert_eq!(message["chat_id"], 42);
+            assert_eq!(
+                message["reply_markup"]["inline_keyboard"][0][0]["web_app"]["url"],
+                format!("https://mini.example.org/?proposal={id}")
+            );
+        }
+        let link = response_json(
+            request(
+                &api,
+                Request::put(format!("/api/materials/{id}/link?admin=true"))
+                    .header(header::AUTHORIZATION, &admin),
+                Body::empty(),
+            )
+            .await,
+        )
+        .await;
+        let download = Url::parse(link["url"].as_str().unwrap()).unwrap();
+        let response = request(
+            &api,
+            Request::get(&download[url::Position::BeforePath..]),
+            Body::empty(),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()[header::CONTENT_LENGTH], size.to_string());
+        let mut contents = response.into_body().into_data_stream();
+        let mut digest = Sha256::new();
+        while let Some(chunk) = contents.next().await {
+            digest.update(chunk.unwrap());
+        }
+        let mut original = Sha256::new();
+        std::io::copy(
+            &mut std::io::BufReader::new(std::fs::File::open(path).unwrap()),
+            &mut original,
+        )
+        .unwrap();
+        assert_eq!(digest.finalize(), original.finalize());
+    }
+    server.abort();
+}

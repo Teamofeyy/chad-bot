@@ -1,0 +1,592 @@
+mod auth;
+mod bot;
+mod db;
+mod error;
+mod files;
+mod storage;
+
+use std::{env, path::PathBuf, sync::Arc, time::Duration};
+
+use axum::{
+    Json, Router,
+    body::Body,
+    extract::{Path, Query, State},
+    http::{HeaderMap, HeaderValue, StatusCode, header},
+    response::Response,
+    routing::{get, post, put},
+};
+use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use tokio::sync::Semaphore;
+use tokio_util::io::ReaderStream;
+use url::Url;
+use uuid::Uuid;
+
+use crate::{
+    auth::Auth,
+    bot::Bot,
+    db::{Db, Material},
+    error::{Error, Result},
+    files::{Upload, media_type},
+    storage::Storage,
+};
+
+struct App {
+    auth: Auth,
+    bot: Bot,
+    db: Db,
+    storage: Storage,
+    base: Url,
+    bot_url: String,
+    uploads: Semaphore,
+    web: PathBuf,
+}
+
+type AppState = Arc<App>;
+
+#[tokio::main]
+async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
+    let bot_token = required("TELEGRAM_BOT_TOKEN")?;
+    if !bot_token.split_once(':').is_some_and(|(id, secret)| {
+        !id.is_empty()
+            && id.bytes().all(|b| b.is_ascii_digit())
+            && !secret.is_empty()
+            && secret
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+    }) {
+        return Err("TELEGRAM_BOT_TOKEN has an invalid format".into());
+    }
+    let bot_username = required("TELEGRAM_BOT_USERNAME")?;
+    let bot_username = bot_username.trim_start_matches('@');
+    if bot_username.is_empty()
+        || !bot_username
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+    {
+        return Err("TELEGRAM_BOT_USERNAME has an invalid format".into());
+    }
+    let admin_id = required("TELEGRAM_ADMIN_ID")?.parse::<i64>()?;
+    if admin_id <= 0 {
+        return Err("TELEGRAM_ADMIN_ID must be the positive ID of a private chat".into());
+    }
+    let base = Url::parse(&required("PUBLIC_URL")?)?;
+    if base.scheme() != "https"
+        || base.host().is_none()
+        || base.path() != "/"
+        || base.query().is_some()
+        || base.fragment().is_some()
+        || !base.username().is_empty()
+        || base.password().is_some()
+    {
+        return Err(
+            "PUBLIC_URL must be an HTTPS origin, for example https://mini.example.org".into(),
+        );
+    }
+    let client = reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(10))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()?;
+    let db = Db::new(required("DATABASE_URL")?)?;
+    db.migrate().await?;
+    let storage = Storage::new(
+        client.clone(),
+        Url::parse(&required("RUSTFS_ENDPOINT")?)?,
+        required("RUSTFS_BUCKET")?,
+        required("RUSTFS_ACCESS_KEY")?,
+        required("RUSTFS_SECRET_KEY")?,
+    )?;
+    storage.prepare().await?;
+    let bot = Bot::new(client, bot_token.clone(), admin_id, base.clone());
+    let web = env::var("WEB_DIST").unwrap_or_else(|_| "web/dist".into());
+    let app = Arc::new(App {
+        auth: Auth::new(&bot_token, admin_id),
+        bot: bot.clone(),
+        db,
+        storage,
+        base,
+        bot_url: format!("https://t.me/{bot_username}"),
+        uploads: Semaphore::new(4),
+        web: web.into(),
+    });
+    let listener =
+        tokio::net::TcpListener::bind(env::var("BIND").unwrap_or_else(|_| "127.0.0.1:3000".into()))
+            .await?;
+    eprintln!("Mini App listening on {}", listener.local_addr()?);
+    let bot_task = tokio::spawn(bot.poll());
+    let result = axum::serve(listener, routes(app))
+        .with_graceful_shutdown(async {
+            let _ = tokio::signal::ctrl_c().await;
+        })
+        .await;
+    bot_task.abort();
+    result?;
+    Ok(())
+}
+
+fn required(name: &str) -> std::result::Result<String, String> {
+    env::var(name)
+        .ok()
+        .filter(|value| !value.trim().is_empty())
+        .ok_or_else(|| format!("Set {name}"))
+}
+
+fn routes(app: AppState) -> Router {
+    Router::new()
+        .route("/", get(index))
+        .route("/assets/{asset}", get(asset))
+        .route("/health", get(|| async { "ok" }))
+        .route("/api/config", get(config))
+        .route("/api/me", get(me))
+        .route("/api/subjects", get(subjects))
+        .route("/api/materials", get(catalog).post(add_material))
+        .route("/api/proposals", post(propose))
+        .route(
+            "/api/admin/materials/{id}",
+            get(admin_material).put(set_published),
+        )
+        .route("/api/materials/{id}/link", put(download_link))
+        .route("/api/materials/{id}/text", get(read_text))
+        .route("/download/{id}", get(download))
+        .with_state(app)
+}
+
+async fn index(State(app): State<AppState>) -> Result<Response> {
+    static_file(
+        app.web.join("index.html"),
+        "text/html; charset=utf-8",
+        "no-cache",
+    )
+    .await
+}
+
+async fn asset(State(app): State<AppState>, Path(name): Path<String>) -> Result<Response> {
+    if !name
+        .bytes()
+        .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
+    {
+        return Err(Error::missing());
+    }
+    let content_type = match name.rsplit_once('.') {
+        Some((_, "js")) => "text/javascript; charset=utf-8",
+        Some((_, "css")) => "text/css; charset=utf-8",
+        _ => return Err(Error::missing()),
+    };
+    static_file(
+        app.web.join("assets").join(name),
+        content_type,
+        "public, max-age=31536000, immutable",
+    )
+    .await
+}
+
+async fn static_file(
+    path: PathBuf,
+    content_type: &'static str,
+    cache: &'static str,
+) -> Result<Response> {
+    let file = tokio::fs::File::open(path)
+        .await
+        .map_err(|_| Error::missing())?;
+    Response::builder()
+        .header(header::CONTENT_TYPE, content_type)
+        .header(header::CACHE_CONTROL, cache)
+        .body(Body::from_stream(ReaderStream::new(file)))
+        .map_err(|error| Error::internal("static file", error))
+}
+
+async fn config(State(app): State<AppState>) -> Json<Value> {
+    Json(json!({ "botUrl": app.bot_url, "maxUploadBytes": files::MAX_BYTES }))
+}
+
+async fn me(State(app): State<AppState>, headers: HeaderMap) -> Result<Json<Value>> {
+    let user = app.auth.user(&headers)?;
+    Ok(Json(json!({"isAdmin": app.auth.is_admin(&user)})))
+}
+
+async fn subjects(State(app): State<AppState>, headers: HeaderMap) -> Result<Json<Value>> {
+    app.auth.user(&headers)?;
+    Ok(Json(json!(app.db.subjects().await?)))
+}
+
+async fn catalog(State(app): State<AppState>, headers: HeaderMap) -> Result<Json<Value>> {
+    app.auth.user(&headers)?;
+    let materials = app.db.catalog().await?;
+    Ok(Json(json!(
+        materials.iter().map(Material::card).collect::<Vec<_>>()
+    )))
+}
+
+#[derive(Deserialize)]
+struct Form {
+    subject: String,
+    topic: String,
+}
+
+async fn propose(
+    State(app): State<AppState>,
+    Query(input): Query<Form>,
+    headers: HeaderMap,
+    body: Body,
+) -> Result<Json<Value>> {
+    store_upload(app, input, headers, body, true).await
+}
+
+async fn add_material(
+    State(app): State<AppState>,
+    Query(input): Query<Form>,
+    headers: HeaderMap,
+    body: Body,
+) -> Result<Json<Value>> {
+    store_upload(app, input, headers, body, false).await
+}
+
+async fn store_upload(
+    app: AppState,
+    input: Form,
+    headers: HeaderMap,
+    body: Body,
+    proposal: bool,
+) -> Result<Json<Value>> {
+    let user = if proposal {
+        app.auth.user(&headers)?
+    } else {
+        app.auth.admin(&headers)?
+    };
+    let id = headers
+        .get("idempotency-key")
+        .and_then(|key| key.to_str().ok())
+        .and_then(|key| Uuid::parse_str(key).ok())
+        .ok_or_else(|| Error::new(StatusCode::BAD_REQUEST, "Повтори отправку."))?;
+    let subject = app
+        .db
+        .subject_title(input.subject.clone())
+        .await?
+        .ok_or_else(|| Error::field(StatusCode::BAD_REQUEST, "subject", "Выбери предмет."))?;
+    let title = input.topic.trim();
+    if title.is_empty() || title.chars().count() > 200 || title.chars().any(char::is_control) {
+        return Err(Error::field(
+            StatusCode::BAD_REQUEST,
+            "topic",
+            "Выбери или укажи тему.",
+        ));
+    }
+    let _permit = app.uploads.try_acquire().map_err(|_| {
+        Error::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Сейчас идут другие загрузки. Повтори попытку.",
+        )
+    })?;
+    let upload = files::receive(&headers, body).await?;
+    let existing = app.db.find(id).await?;
+    let material = match existing {
+        Some(existing) => existing,
+        None => {
+            let key = format!("{}/{id}/{}", user.id, upload.sha256);
+            app.storage
+                .put(&key, upload.file.path(), upload.size, &upload.sha256)
+                .await?;
+            app.db
+                .insert(Material {
+                    id,
+                    owner_id: user.id,
+                    sender_name: user.name(),
+                    sender_username: user.username,
+                    subject_id: input.subject.clone(),
+                    subject,
+                    topic_title: title.to_owned(),
+                    filename: upload.name.clone(),
+                    format: upload.format.into(),
+                    size: upload.size,
+                    sha256: upload.sha256.clone(),
+                    object_key: key,
+                    proposal,
+                    published: !proposal,
+                    telegram_message_id: None,
+                })
+                .await?
+        }
+    };
+    if material.owner_id != user.id
+        || material.sha256 != upload.sha256
+        || material.filename != upload.name
+        || material.topic_title != title
+        || material.subject_id != input.subject
+        || material.proposal != proposal
+    {
+        return Err(Error::new(
+            StatusCode::CONFLICT,
+            "Данные отправки изменились. Начни новую отправку.",
+        ));
+    }
+    if proposal && material.telegram_message_id.is_none() {
+        // Finish the Telegram call even if the browser leaves after the file was saved.
+        let app = app.clone();
+        return tokio::spawn(async move { notify(&app, material, upload).await })
+            .await
+            .map_err(|error| Error::internal("proposal notification task", error))?;
+    }
+    Ok(Json(json!(material.card())))
+}
+
+async fn notify(app: &App, material: Material, upload: Upload) -> Result<Json<Value>> {
+    if !app.db.claim_notification(material.id).await? {
+        let current = app.db.find(material.id).await?.ok_or_else(Error::missing)?;
+        if current.telegram_message_id.is_some() {
+            return Ok(Json(json!(current.card())));
+        }
+        return Err(Error::new(
+            StatusCode::CONFLICT,
+            "Файл уже отправляется. Повтори попытку через минуту.",
+        ));
+    }
+    match app.bot.notify(&material, upload.file.path()).await {
+        Ok(message_id) => {
+            app.db
+                .finish_notification(material.id, Some(message_id))
+                .await?;
+            Ok(Json(json!(material.card())))
+        }
+        Err(error) => {
+            eprintln!("Telegram proposal {}: {error}", material.id);
+            app.db.finish_notification(material.id, None).await?;
+            Err(Error::new(
+                StatusCode::BAD_GATEWAY,
+                "Не удалось отправить файл администратору. Повтори попытку.",
+            ))
+        }
+    }
+}
+
+async fn admin_material(
+    State(app): State<AppState>,
+    Path(id): Path<Uuid>,
+    headers: HeaderMap,
+) -> Result<Json<Value>> {
+    app.auth.admin(&headers)?;
+    let material = app.db.find(id).await?.ok_or_else(Error::missing)?;
+    Ok(Json(
+        json!({"file": material.card(), "sender": material.sender_name}),
+    ))
+}
+
+#[derive(Deserialize)]
+struct Publication {
+    published: bool,
+}
+
+async fn set_published(
+    State(app): State<AppState>,
+    Path(id): Path<Uuid>,
+    headers: HeaderMap,
+    Json(input): Json<Publication>,
+) -> Result<Json<Value>> {
+    app.auth.admin(&headers)?;
+    let material = app.db.set_published(id, input.published).await?;
+    Ok(Json(json!(material.card())))
+}
+
+#[derive(Deserialize)]
+struct LinkRequest {
+    #[serde(default)]
+    admin: bool,
+}
+
+async fn download_link(
+    State(app): State<AppState>,
+    Path(id): Path<Uuid>,
+    Query(query): Query<LinkRequest>,
+    headers: HeaderMap,
+) -> Result<Json<Value>> {
+    if query.admin {
+        app.auth.admin(&headers)?;
+    } else {
+        app.auth.user(&headers)?;
+    }
+    let material = find_visible(&app, id, query.admin).await?;
+    let (expires, sig) = app.auth.sign_download(id, query.admin);
+    let url = app
+        .base
+        .join(&format!(
+            "/download/{id}?expires={expires}&admin={}&sig={sig}",
+            query.admin
+        ))
+        .map_err(|error| Error::internal("download URL", error))?;
+    Ok(Json(
+        json!({"url": url.as_str(), "filename": material.filename}),
+    ))
+}
+
+#[derive(Deserialize)]
+struct DownloadQuery {
+    expires: u64,
+    admin: bool,
+    sig: String,
+}
+
+async fn download(
+    State(app): State<AppState>,
+    Path(id): Path<Uuid>,
+    Query(query): Query<DownloadQuery>,
+    headers: HeaderMap,
+) -> Result<Response> {
+    if !app
+        .auth
+        .verify_download(id, query.expires, query.admin, &query.sig)
+    {
+        return Err(Error::missing());
+    }
+    let material = find_visible(&app, id, query.admin).await?;
+    let range = headers
+        .get(header::RANGE)
+        .and_then(|range| range.to_str().ok());
+    serve_file(&app, material, true, range).await
+}
+
+async fn read_text(
+    State(app): State<AppState>,
+    Path(id): Path<Uuid>,
+    headers: HeaderMap,
+) -> Result<Response> {
+    app.auth.user(&headers)?;
+    let material = find_visible(&app, id, false).await?;
+    if material.format != "TXT" {
+        return Err(Error::missing());
+    }
+    serve_file(&app, material, false, None).await
+}
+
+async fn find_visible(app: &App, id: Uuid, privileged: bool) -> Result<Material> {
+    app.db
+        .find(id)
+        .await?
+        .filter(|material| privileged || material.published)
+        .ok_or_else(Error::missing)
+}
+
+async fn serve_file(
+    app: &App,
+    material: Material,
+    attachment: bool,
+    range: Option<&str>,
+) -> Result<Response> {
+    let stored = app.storage.get(&material.object_key, range).await?;
+    let mut response = Response::builder()
+        .status(stored.status())
+        .header(header::CONTENT_TYPE, media_type(&material.format))
+        .header(header::CACHE_CONTROL, "private, no-store")
+        .header(
+            header::HeaderName::from_static("x-content-type-options"),
+            "nosniff",
+        );
+    for key in [
+        header::CONTENT_LENGTH,
+        header::CONTENT_RANGE,
+        header::ACCEPT_RANGES,
+    ] {
+        if let Some(value) = stored.headers().get(&key) {
+            response = response.header(key, value);
+        }
+    }
+    if attachment {
+        let fallback = format!("material.{}", material.format.to_ascii_lowercase());
+        let filename = utf8_percent_encode(&material.filename, NON_ALPHANUMERIC);
+        let disposition =
+            format!("attachment; filename=\"{fallback}\"; filename*=UTF-8''{filename}");
+        response = response
+            .header(
+                header::CONTENT_DISPOSITION,
+                HeaderValue::from_str(&disposition)
+                    .map_err(|error| Error::internal("download filename", error))?,
+            )
+            .header(
+                header::ACCESS_CONTROL_ALLOW_ORIGIN,
+                "https://web.telegram.org",
+            )
+            .header(
+                header::ACCESS_CONTROL_EXPOSE_HEADERS,
+                "Content-Disposition, Content-Length, Content-Range",
+            );
+    }
+    response
+        .body(Body::from_stream(stored.bytes_stream()))
+        .map_err(|error| Error::internal("download response", error))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::http::Request;
+    use tower::ServiceExt;
+
+    #[tokio::test]
+    async fn private_routes_reject_missing_and_non_admin_identity_before_database_access() {
+        let token = "123:example";
+        let base = Url::parse("https://mini.example.org/").unwrap();
+        let client = reqwest::Client::new();
+        let app = Arc::new(App {
+            auth: Auth::new(token, 42),
+            bot: Bot::new(client.clone(), token.into(), 42, base.clone()),
+            db: Db::new("host=/nonexistent".into()).unwrap(),
+            storage: Storage::new(
+                client,
+                base.clone(),
+                "example".into(),
+                "access".into(),
+                "secret".into(),
+            )
+            .unwrap(),
+            base,
+            bot_url: "https://t.me/example_bot".into(),
+            uploads: Semaphore::new(1),
+            web: PathBuf::from("web/dist"),
+        });
+        let api = routes(app);
+        let request = Request::get("/api/materials").body(Body::empty()).unwrap();
+        assert_eq!(
+            api.clone().oneshot(request).await.unwrap().status(),
+            StatusCode::UNAUTHORIZED
+        );
+
+        let student = r#"{"id":63,"first_name":"Студент"}"#;
+        let seconds = time::OffsetDateTime::now_utc().unix_timestamp().to_string();
+        let data = format!("auth_date={seconds}\nuser={student}");
+        let key = auth::mac(b"WebAppData", token.as_bytes());
+        let hash = auth::hex(&auth::mac(&key, data.as_bytes()));
+        let signed = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("auth_date", &seconds)
+            .append_pair("user", student)
+            .append_pair("hash", &hash)
+            .finish();
+        let header = format!("tma {signed}");
+        let id = Uuid::new_v4();
+        let requests = [
+            Request::get(format!("/api/admin/materials/{id}")),
+            Request::put(format!("/api/materials/{id}/link?admin=true")),
+            Request::post("/api/materials?subject=history&topic=Lecture".to_owned()),
+        ];
+        for request in requests {
+            let request = request
+                .header(header::AUTHORIZATION, &header)
+                .body(Body::empty())
+                .unwrap();
+            assert_eq!(
+                api.clone().oneshot(request).await.unwrap().status(),
+                StatusCode::FORBIDDEN
+            );
+        }
+        let request = Request::get(format!(
+            "/download/{id}?expires=9999999999&admin=true&sig=invalid"
+        ))
+        .body(Body::empty())
+        .unwrap();
+        assert_eq!(
+            api.oneshot(request).await.unwrap().status(),
+            StatusCode::NOT_FOUND
+        );
+    }
+}
+
+#[cfg(test)]
+mod integration_tests;
