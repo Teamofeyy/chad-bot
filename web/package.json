@@ -3,15 +3,20 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "vite",
-    "demo": "vite --mode demo --strictPort",
-    "build": "vite build"
+    "dev": "next dev --hostname 127.0.0.1 --port 5173",
+    "demo": "NEXT_PUBLIC_LOCAL_PREVIEW=1 next dev --hostname 127.0.0.1 --port 5173",
+    "build": "next build",
+    "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "next": "16.5.0",
     "react": "19.3.0",
     "react-dom": "19.3.0"
   },
   "devDependencies": {
-    "vite": "8.3.0"
+    "@types/node": "24.13.6",
+    "@types/react": "19.3.0",
+    "@types/react-dom": "19.3.0",
+    "typescript": "5.9.3"
   }
 }

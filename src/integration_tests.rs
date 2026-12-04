@@ -100,7 +100,7 @@ async fn proposal_delivery_publication_and_download() {
         base,
         bot_url: "https://t.me/fixture_bot".into(),
         uploads: Semaphore::new(1),
-        web: PathBuf::from("web/dist"),
+        web: PathBuf::from("web/out"),
     }));
     let student = telegram_header(100);
     let other_student = telegram_header(101);

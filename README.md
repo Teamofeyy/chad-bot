@@ -42,7 +42,7 @@ cargo run --locked
 
 Администратор должен один раз отправить боту `/start` в личке. Его числовой Telegram ID из этого чата используется и как получатель предложений, и для входа в «Админку». Обычная ссылка в браузере покажет кнопку «Открыть бота».
 
-Для разработки с обновлением React запусти `pnpm --dir web dev` в отдельном терминале. Vite проксирует API на `127.0.0.1:3000`.
+Фронтенд написан на Next.js и TypeScript. Для разработки запусти `pnpm --dir web dev` в отдельном терминале. Next.js проксирует API на `127.0.0.1:3000`. Команда `pnpm --dir web build` собирает статический экспорт, который сервер Rust отдаёт из `web/out`.
 
 ## Настройки
 
@@ -53,7 +53,7 @@ cargo run --locked
 | `PUBLIC_URL`, `BIND` | Публичный HTTPS-адрес и локальный адрес прослушивания |
 | `POSTGRES_PASSWORD`, `DATABASE_URL` | Пароль для локального PostgreSQL и строка подключения |
 | `RUSTFS_ENDPOINT`, `RUSTFS_BUCKET`, `RUSTFS_ACCESS_KEY`, `RUSTFS_SECRET_KEY` | Endpoint, бакет и ключи RustFS |
-| `WEB_DIST` | Путь к сборке интерфейса. По умолчанию `web/dist` |
+| `WEB_DIST` | Путь к сборке интерфейса. По умолчанию `web/out` |
 
 Реальные секреты хранятся в `.env`, который исключён из Git. Бакет создаётся при запуске. Инфраструктурные порты в Compose доступны через loopback.
 
@@ -66,6 +66,7 @@ cargo run --locked
 
 ```sh
 cargo test --locked
+pnpm --dir web typecheck
 pnpm --dir web build
 ```
 

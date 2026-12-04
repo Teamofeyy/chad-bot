@@ -1,10 +1,12 @@
+import type { GuideCard } from './types';
+
 const portal = 'https://edu.donstu.ru/webapp/';
 const maps = 'https://donstu.ru/university/inklyuzivnoye-obrazovaniye/dostupnaya-sreda/index11.php';
 const campuses = 'https://international.donstu.ru/campus/';
 const faculty = 'https://www.donstu.ru/university/faculties/linguistics/';
 const access = 'https://www.donstu.ru/university/struktura/slugba-po-obshim-vopr/upravlenie-komplbezopasn/buro-propuskov/';
 
-export const guide = [
+export const guide: GuideCard[] = [
   {
     title: 'Расписание', subtitle: 'Пары, зачёты и экзамены',
     text: 'Открой личный кабинет ДГТУ и перейди в раздел с расписанием. Выбери свою группу и нужную неделю. Если время пары или аудитория изменились, сверь расписание с чатом группы и уточни у старосты или преподавателя. Если не знаешь шифр группы, спроси старосту или деканат.',

@@ -2,6 +2,10 @@
 /target/
 /web/node_modules/
 /web/dist/
+/web/.next/
+/web/out/
+/web/next-env.d.ts
+/web/*.tsbuildinfo
 /result
 /materials/
 /campus/

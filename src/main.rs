@@ -99,7 +99,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     )?;
     storage.prepare().await?;
     let bot = Bot::new(client, bot_token.clone(), admin_id, base.clone());
-    let web = env::var("WEB_DIST").unwrap_or_else(|_| "web/dist".into());
+    let web = env::var("WEB_DIST").unwrap_or_else(|_| "web/out".into());
     let app = Arc::new(App {
         auth: Auth::new(&bot_token, admin_id),
         bot: bot.clone(),
@@ -135,7 +135,7 @@ fn required(name: &str) -> std::result::Result<String, String> {
 fn routes(app: AppState) -> Router {
     Router::new()
         .route("/", get(index))
-        .route("/assets/{asset}", get(asset))
+        .route("/_next/static/{*asset}", get(asset))
         .route("/health", get(|| async { "ok" }))
         .route("/api/config", get(config))
         .route("/api/me", get(me))
@@ -162,10 +162,12 @@ async fn index(State(app): State<AppState>) -> Result<Response> {
 }
 
 async fn asset(State(app): State<AppState>, Path(name): Path<String>) -> Result<Response> {
-    if !name
-        .bytes()
-        .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
-    {
+    if name.split('/').any(|part| {
+        matches!(part, "" | "." | "..")
+            || !part.bytes().all(|byte| {
+                byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~')
+            })
+    }) {
         return Err(Error::missing());
     }
     let content_type = match name.rsplit_once('.') {
@@ -174,7 +176,7 @@ async fn asset(State(app): State<AppState>, Path(name): Path<String>) -> Result<
         _ => return Err(Error::missing()),
     };
     static_file(
-        app.web.join("assets").join(name),
+        app.web.join("_next/static").join(name),
         content_type,
         "public, max-age=31536000, immutable",
     )
@@ -517,17 +519,17 @@ async fn serve_file(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use axum::http::Request;
+    use axum::{body::to_bytes, http::Request};
     use tower::ServiceExt;
 
-    #[tokio::test]
-    async fn private_routes_reject_missing_and_non_admin_identity_before_database_access() {
-        let token = "123:example";
+    const TOKEN: &str = "123:example";
+
+    fn test_routes(web: PathBuf) -> Router {
         let base = Url::parse("https://mini.example.org/").unwrap();
         let client = reqwest::Client::new();
-        let app = Arc::new(App {
-            auth: Auth::new(token, 42),
-            bot: Bot::new(client.clone(), token.into(), 42, base.clone()),
+        routes(Arc::new(App {
+            auth: Auth::new(TOKEN, 42),
+            bot: Bot::new(client.clone(), TOKEN.into(), 42, base.clone()),
             db: Db::new("host=/nonexistent".into()).unwrap(),
             storage: Storage::new(
                 client,
@@ -540,9 +542,43 @@ mod tests {
             base,
             bot_url: "https://t.me/example_bot".into(),
             uploads: Semaphore::new(1),
-            web: PathBuf::from("web/dist"),
-        });
-        let api = routes(app);
+            web,
+        }))
+    }
+
+    #[tokio::test]
+    async fn serves_the_next_static_export() {
+        let web = tempfile::tempdir().unwrap();
+        let chunks = web.path().join("_next/static/chunks");
+        std::fs::create_dir_all(&chunks).unwrap();
+        let html = "<script src='/_next/static/chunks/app-abc.js'></script>";
+        let js = "console.log('Next App');";
+        std::fs::write(web.path().join("index.html"), html).unwrap();
+        std::fs::write(chunks.join("app-abc.js"), js).unwrap();
+        let app = test_routes(web.path().into());
+
+        for (path, media_type, contents) in [
+            ("/", "text/html; charset=utf-8", html),
+            (
+                "/_next/static/chunks/app-abc.js",
+                "text/javascript; charset=utf-8",
+                js,
+            ),
+        ] {
+            let request = Request::get(path).body(Body::empty()).unwrap();
+            let response = app.clone().oneshot(request).await.unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            assert_eq!(response.headers()[header::CONTENT_TYPE], media_type);
+            assert_eq!(
+                to_bytes(response.into_body(), 1024).await.unwrap(),
+                contents
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn private_routes_reject_missing_and_non_admin_identity_before_database_access() {
+        let api = test_routes(PathBuf::from("web/out"));
         let request = Request::get("/api/materials").body(Body::empty()).unwrap();
         assert_eq!(
             api.clone().oneshot(request).await.unwrap().status(),
@@ -552,7 +588,7 @@ mod tests {
         let student = r#"{"id":63,"first_name":"Студент"}"#;
         let seconds = time::OffsetDateTime::now_utc().unix_timestamp().to_string();
         let data = format!("auth_date={seconds}\nuser={student}");
-        let key = auth::mac(b"WebAppData", token.as_bytes());
+        let key = auth::mac(b"WebAppData", TOKEN.as_bytes());
         let hash = auth::hex(&auth::mac(&key, data.as_bytes()));
         let signed = url::form_urlencoded::Serializer::new(String::new())
             .append_pair("auth_date", &seconds)

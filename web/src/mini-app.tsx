@@ -1,69 +1,91 @@
-import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { createRoot } from 'react-dom/client';
-import { api, canOpenApp, json, localPreview, openExternal, telegram, upload } from './api';
+'use client';
+
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import type { FormEvent } from 'react';
+import { ApiError, api, errorMessage, getTelegram, json, loadTelegram, localPreview, openExternal, upload } from './api';
 import { guide } from './guide';
-import './style.css';
+import type { AppConfig, Field, FileCard, GuideCard, GuideLink, Subject as CatalogSubject } from './types';
 
 const tabs = [
   ['catalog', 'Материалы'], ['guide', 'Новичкам'], ['offer', 'Предложить'],
-];
-const screenRoot = { name: 'catalog' };
-const initialProposal = new URLSearchParams(window.location.search).get('proposal');
+] as const;
 
-function App() {
-  const [config, setConfig] = useState({ maxUploadBytes: 150_000_000 });
+type Screen =
+  | { name: 'catalog' | 'guide' | 'sent' | 'admin' | 'publish' }
+  | { name: 'offer'; subject?: string }
+  | { name: 'subject'; subject: CatalogSubject }
+  | { name: 'topic'; file: FileCard }
+  | { name: 'read'; file: FileCard }
+  | { name: 'guideDetail'; item: GuideCard }
+  | { name: 'proposal'; id: string };
+
+type Navigate = (screen: Screen, replace?: boolean) => void;
+type LoadState<T> = { status: 'loading' } | { status: 'failed'; error: string } | { status: 'ready'; data: T };
+const screenRoot: Screen = { name: 'catalog' };
+
+export default function MiniApp() {
+  const [config, setConfig] = useState<AppConfig>({ maxUploadBytes: 150_000_000 });
   const [isAdmin, setAdmin] = useState(false);
-  const [auth, setAuth] = useState(canOpenApp ? 'waiting' : 'outside');
-  const [subjects, setSubjects] = useState([]);
-  const [materials, setMaterials] = useState([]);
-  const [catalog, setCatalog] = useState('waiting');
-  const [stack, setStack] = useState([screenRoot]);
+  const [auth, setAuth] = useState<'waiting' | 'outside' | 'failed' | 'ready'>('waiting');
+  const [subjects, setSubjects] = useState<CatalogSubject[]>([]);
+  const [materials, setMaterials] = useState<FileCard[]>([]);
+  const [catalog, setCatalog] = useState<'waiting' | 'failed' | 'ready'>('waiting');
+  const [stack, setStack] = useState<Screen[]>([screenRoot]);
   const [search, setSearch] = useState('');
   const scroll = useRef(0);
-  const active = stack.at(-1);
+  const active = stack.at(-1) ?? screenRoot;
   const isDeep = stack.length > 1 || active.name === 'admin';
 
   const loadCatalog = useCallback(async () => {
     setCatalog('waiting');
     try {
-      const [nextSubjects, nextFiles] = await Promise.all([json('/subjects'), json('/materials')]);
+      const [nextSubjects, nextFiles] = await Promise.all([json<CatalogSubject[]>('/subjects'), json<FileCard[]>('/materials')]);
       setSubjects(nextSubjects);
       setMaterials(nextFiles);
       setCatalog('ready');
     } catch (error) {
       setCatalog('failed');
-      if (error.status === 401) setAuth('outside');
+      if (error instanceof ApiError && error.status === 401) setAuth('outside');
     }
   }, []);
 
   const signIn = useCallback(async () => {
     setAuth('waiting');
     try {
-      const profile = await json('/me');
+      const profile = await json<{ isAdmin: boolean }>('/me');
       setAdmin(profile.isAdmin);
       setAuth('ready');
+      const initialProposal = new URLSearchParams(window.location.search).get('proposal');
       if (initialProposal && profile.isAdmin) setStack([screenRoot, { name: 'proposal', id: initialProposal }]);
       await loadCatalog();
     } catch (error) {
-      setAuth(error.status === 401 ? 'outside' : 'failed');
+      setAuth(error instanceof ApiError && error.status === 401 ? 'outside' : 'failed');
     }
   }, [loadCatalog]);
 
   useEffect(() => {
-    function updateInsets() {
-      for (const edge of ['top', 'bottom', 'left', 'right']) {
+    let active = true;
+    const updateInsets = () => {
+      const telegram = getTelegram();
+      for (const edge of ['top', 'bottom', 'left', 'right'] as const) {
         const inset = (telegram?.safeAreaInset?.[edge] || 0) + (telegram?.contentSafeAreaInset?.[edge] || 0);
         document.documentElement.style.setProperty(`--safe-${edge}`, `${inset}px`);
       }
-    }
-    telegram?.ready();
-    telegram?.expand();
-    updateInsets();
-    telegram?.onEvent?.('safeAreaChanged', updateInsets);
-    telegram?.onEvent?.('contentSafeAreaChanged', updateInsets);
-    json('/config').then(setConfig).catch(() => {});
-    if (canOpenApp) signIn();
+    };
+    json<AppConfig>('/config').then(setConfig).catch(() => {});
+    void loadTelegram().then((telegram) => {
+      if (!active) return;
+      telegram?.ready();
+      telegram?.expand();
+      updateInsets();
+      telegram?.onEvent?.('safeAreaChanged', updateInsets);
+      telegram?.onEvent?.('contentSafeAreaChanged', updateInsets);
+      if (localPreview || telegram?.initData) void signIn();
+      else setAuth('outside');
+    });
     return () => {
+      active = false;
+      const telegram = getTelegram();
       telegram?.offEvent?.('safeAreaChanged', updateInsets);
       telegram?.offEvent?.('contentSafeAreaChanged', updateInsets);
     };
@@ -74,7 +96,7 @@ function App() {
   }, []);
 
   useEffect(() => {
-    const button = telegram?.BackButton;
+    const button = getTelegram()?.BackButton;
     if (!isDeep || !button) return;
     button.onClick(back);
     button.show();
@@ -85,7 +107,7 @@ function App() {
     window.scrollTo(0, active.name === 'catalog' ? scroll.current : 0);
   }, [active]);
 
-  function navigate(next, replace = false) {
+  function navigate(next: Screen, replace = false) {
     if (active.name === 'catalog') scroll.current = window.scrollY;
     setStack((current) => replace ? [next] : [...current, next]);
   }
@@ -166,25 +188,33 @@ function Brand() {
   return <div className="brand"><span className="brand-mark" aria-hidden="true">ДГТУ</span><span>Прикладная лингвистика</span></div>;
 }
 
-function Heading({ title, subtitle }) {
+function Heading({ title, subtitle }: { title: string; subtitle?: string }) {
   return <div className="heading"><h1>{title}</h1>{subtitle && <p>{subtitle}</p>}</div>;
 }
 
-function Retry({ action, text = 'Не удалось загрузить материалы.' }) {
+function Retry({ action, text = 'Не удалось загрузить материалы.' }: { action: () => void; text?: string }) {
   return <div className="notice" role="alert"><p>{text}</p><button className="button secondary" onClick={action}>Повторить</button></div>;
 }
 
-function Row({ title, detail, action, trailing }) {
+function Row({ title, detail, action, trailing }: { title: string; detail?: string; action: () => void; trailing?: number }) {
   return <button className="row" type="button" onClick={action}>
     <span><strong>{title}</strong>{detail && <small>{detail}</small>}</span>
     {trailing && <span className="row-note">{trailing}</span>}
   </button>;
 }
 
-function Catalog({ subjects, materials, search, setSearch, navigate }) {
+interface CatalogProps {
+  subjects: CatalogSubject[];
+  materials: FileCard[];
+  search: string;
+  setSearch: (search: string) => void;
+  navigate: Navigate;
+}
+
+function Catalog({ subjects, materials, search, setSearch, navigate }: CatalogProps) {
   const query = search.trim().toLocaleLowerCase('ru');
   const visibleSubjects = subjects.filter(({ title }) => title.toLocaleLowerCase('ru').includes(query));
-  const groups = new Map();
+  const groups = new Map<string, FileCard>();
   if (query) for (const file of materials) {
     if (!file.topic.toLocaleLowerCase('ru').includes(query)) continue;
     groups.set(`${file.subject_id}:${file.topic}`, file);
@@ -211,13 +241,20 @@ function Catalog({ subjects, materials, search, setSearch, navigate }) {
   </>;
 }
 
-function Subject({ screen, materials, navigate }) {
+type CatalogScreenProps<Name extends 'subject' | 'topic'> = {
+  screen: Extract<Screen, { name: Name }>;
+  materials: FileCard[];
+  navigate: Navigate;
+};
+
+function Subject({ screen, materials, navigate }: CatalogScreenProps<'subject'>) {
   const subject = screen.subject;
-  const topics = new Map();
+  const topics = new Map<string, FileCard[]>();
   for (const file of materials) {
     if (file.subject_id !== subject.id) continue;
-    if (!topics.has(file.topic)) topics.set(file.topic, []);
-    topics.get(file.topic).push(file);
+    const files = topics.get(file.topic);
+    if (files) files.push(file);
+    else topics.set(file.topic, [file]);
   }
   return <>
     <Heading title={subject.title} />
@@ -229,7 +266,7 @@ function Subject({ screen, materials, navigate }) {
   </>;
 }
 
-function Topic({ screen, materials, navigate }) {
+function Topic({ screen, materials, navigate }: CatalogScreenProps<'topic'>) {
   const { file } = screen;
   const files = materials.filter((entry) => entry.subject_id === file.subject_id && entry.topic === file.topic);
   return <>
@@ -245,24 +282,24 @@ function Topic({ screen, materials, navigate }) {
   </>;
 }
 
-function Reader({ file }) {
-  const [state, setState] = useState({ loading: true });
+function Reader({ file }: { file: FileCard }) {
+  const [state, setState] = useState<LoadState<string>>({ status: 'loading' });
   const load = useCallback(() => {
-    setState({ loading: true });
-    api(`/materials/${file.id}/text`).then((response) => response.text()).then((text) => setState({ text }))
-      .catch((error) => setState({ error: error.message }));
+    setState({ status: 'loading' });
+    api(`/materials/${file.id}/text`).then((response) => response.text()).then((data) => setState({ status: 'ready', data }))
+      .catch((error) => setState({ status: 'failed', error: errorMessage(error, 'Не удалось загрузить расшифровку.') }));
   }, [file.id]);
   useEffect(load, [load]);
   return <>
     <Heading title={file.topic} subtitle="Расшифровка лекции" />
-    {state.loading ? <p role="status">Загрузка…</p> : state.error ? <Retry action={load} text={state.error} /> : <>
+    {state.status === 'loading' ? <p role="status">Загрузка…</p> : state.status === 'failed' ? <Retry action={load} text={state.error} /> : <>
       <Download file={file} />
-      <article className="reader">{state.text.split(/\r?\n\s*\r?\n/).map((part, index) => <p key={index}>{part}</p>)}</article>
+      <article className="reader">{state.data.split(/\r?\n\s*\r?\n/).map((part, index) => <p key={index}>{part}</p>)}</article>
     </>}
   </>;
 }
 
-function Download({ file, admin = false }) {
+function Download({ file, admin = false }: { file: FileCard; admin?: boolean }) {
   const [waiting, setWaiting] = useState(false);
   const [fallback, setFallback] = useState('');
   const [error, setError] = useState('');
@@ -271,7 +308,8 @@ function Download({ file, admin = false }) {
     setWaiting(true);
     setError('');
     try {
-      const link = await json(`/materials/${file.id}/link${admin ? '?admin=true' : ''}`, { method: 'PUT' });
+      const link = await json<{ url: string; filename: string }>(`/materials/${file.id}/link${admin ? '?admin=true' : ''}`, { method: 'PUT' });
+      const telegram = getTelegram();
       if (telegram?.downloadFile && telegram?.isVersionAtLeast?.('8.0')) {
         telegram.downloadFile({ url: link.url, file_name: link.filename }, (accepted) => { if (!accepted) setFallback(link.url); });
       } else {
@@ -291,15 +329,24 @@ function Download({ file, admin = false }) {
   </div>;
 }
 
-function FileForm({ subjects, preset = '', maxBytes, onDone, admin = false, retry }) {
+interface FileFormProps {
+  subjects: CatalogSubject[];
+  preset?: string;
+  maxBytes: number;
+  onDone: () => void;
+  admin?: boolean;
+  retry: () => void;
+}
+
+function FileForm({ subjects, preset = '', maxBytes, onDone, admin = false, retry }: FileFormProps) {
   const [subject, setSubject] = useState(preset);
   const [choice, setChoice] = useState('');
   const [title, setTitle] = useState('');
-  const [file, setFile] = useState(null);
-  const [progress, setProgress] = useState(null);
-  const [error, setError] = useState(null);
-  const key = useRef();
-  const input = useRef();
+  const [file, setFile] = useState<File | null>(null);
+  const [progress, setProgress] = useState<number | null>(null);
+  const [error, setError] = useState<{ message: string; field?: Field } | null>(null);
+  const key = useRef<string | undefined>(undefined);
+  const input = useRef<HTMLInputElement>(null);
   const topics = subjects.find((entry) => entry.id === subject)?.topics || [];
   const topic = choice === '__new' ? title.trim() : choice.replace(/^topic:/, '');
   const busy = progress !== null;
@@ -309,7 +356,7 @@ function FileForm({ subjects, preset = '', maxBytes, onDone, admin = false, retr
     setError(null);
   }
 
-  async function send(event) {
+  async function send(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (busy) return;
     if (!subject) return setError({ field: 'subject', message: 'Выбери предмет.' });
@@ -321,16 +368,16 @@ function FileForm({ subjects, preset = '', maxBytes, onDone, admin = false, retr
     setProgress(0);
     setError(null);
     try {
-      const result = await upload(admin ? '/materials' : '/proposals', subject, topic, file, key.current, setProgress);
-      onDone(result);
+      await upload(admin ? '/materials' : '/proposals', subject, topic, file, key.current, setProgress);
+      onDone();
     } catch (failure) {
-      setError(failure);
+      setError(failure instanceof ApiError ? failure : { message: errorMessage(failure, 'Не удалось отправить. Проверь интернет и попробуй ещё раз.') });
     } finally {
       setProgress(null);
     }
   }
 
-  function fieldError(field) {
+  function fieldError(field: Field) {
     return error?.field === field && <span id={`${field}-error`} className="field-error" role="alert">{error.message}</span>;
   }
 
@@ -357,11 +404,11 @@ function FileForm({ subjects, preset = '', maxBytes, onDone, admin = false, retr
       <label htmlFor="attachment">Файл</label>
       <span className="meta" id="file-types">PDF, PPTX или TXT · до 150 МБ</span>
       <input id="attachment" ref={input} className="visually-hidden" tabIndex={-1} aria-describedby={error?.field === 'file' ? 'file-types file-error' : 'file-types'}
-        type="file" accept=".pdf,.pptx,.txt" onChange={(event) => { setFile(event.target.files[0] || null); changed(); }} />
+        type="file" accept=".pdf,.pptx,.txt" onChange={(event) => { setFile(event.target.files?.[0] ?? null); changed(); }} />
       {file && <div className="picked-file"><strong>{file.name}</strong><span className="meta">{sizeLabel(file.size)}</span></div>}
       <div className="actions">
-        <button type="button" className="button secondary" onClick={() => input.current.click()}>{file ? 'Заменить файл' : 'Выбрать файл'}</button>
-        {file && <button type="button" className="quiet" onClick={() => { input.current.value = ''; setFile(null); changed(); }}>Убрать файл</button>}
+        <button type="button" className="button secondary" onClick={() => input.current?.click()}>{file ? 'Заменить файл' : 'Выбрать файл'}</button>
+        {file && <button type="button" className="quiet" onClick={() => { if (input.current) input.current.value = ''; setFile(null); changed(); }}>Убрать файл</button>}
       </div>
       {fieldError('file')}
       {error && !error.field && <span className="field-error" role="alert">{error.message}</span>}
@@ -376,23 +423,27 @@ function FileForm({ subjects, preset = '', maxBytes, onDone, admin = false, retr
   </form>;
 }
 
-function Publication({ id, onChange }) {
-  const [state, setState] = useState({ loading: true });
+type PublicationDetails = { file: FileCard; sender: string };
+
+function Publication({ id, onChange }: { id: string; onChange: () => void }) {
+  const [state, setState] = useState<LoadState<PublicationDetails>>({ status: 'loading' });
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState('');
   const load = useCallback(() => {
-    setState({ loading: true });
-    json(`/admin/materials/${id}`).then(setState).catch((error) => setState({ error: error.message }));
+    setState({ status: 'loading' });
+    json<PublicationDetails>(`/admin/materials/${id}`).then((data) => setState({ status: 'ready', data }))
+      .catch((error) => setState({ status: 'failed', error: errorMessage(error, 'Не удалось загрузить материал.') }));
   }, [id]);
   useEffect(load, [load]);
   async function toggle() {
+    if (state.status !== 'ready') return;
     setBusy(true);
     setNotice('');
     try {
-      const file = await json(`/admin/materials/${id}`, {
-        method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ published: !state.file.published }),
+      const file = await json<FileCard>(`/admin/materials/${id}`, {
+        method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ published: !state.data.file.published }),
       });
-      setState({ ...state, file });
+      setState({ status: 'ready', data: { ...state.data, file } });
       setNotice(file.published ? 'Материал опубликован' : 'Материал снят с публикации');
       onChange();
     } catch {
@@ -401,9 +452,9 @@ function Publication({ id, onChange }) {
       setBusy(false);
     }
   }
-  if (state.loading) return <p role="status">Загрузка…</p>;
-  if (state.error) return <Retry action={load} text={state.error} />;
-  const { file, sender } = state;
+  if (state.status === 'loading') return <p role="status">Загрузка…</p>;
+  if (state.status === 'failed') return <Retry action={load} text={state.error} />;
+  const { file, sender } = state.data;
   return <>
     <Heading title={file.topic} subtitle={file.subject} />
     <section className="panel file-card">
@@ -418,7 +469,7 @@ function Publication({ id, onChange }) {
   </>;
 }
 
-function GuideDetail({ item }) {
+function GuideDetail({ item }: { item: GuideCard }) {
   return <>
     <Heading title={item.heading || item.title} subtitle={item.subtitle} />
     <div className="panel prose">
@@ -431,15 +482,13 @@ function GuideDetail({ item }) {
   </>;
 }
 
-function GuideLinks({ links }) {
+function GuideLinks({ links }: { links: GuideLink[] }) {
   return <div className="actions">{links.map(([label, url]) => <a key={label} className="button secondary" href={url}
     onClick={(event) => openExternal(event, url)}>{label}</a>)}</div>;
 }
 
-function sizeLabel(size) {
+function sizeLabel(size: number) {
   const unit = size >= 1_000_000 ? 'МБ' : 'КБ';
   const amount = new Intl.NumberFormat('ru', { maximumFractionDigits: 1 }).format(size / (unit === 'МБ' ? 1_000_000 : 1000));
   return `${amount} ${unit}`;
 }
-
-createRoot(document.getElementById('root')).render(<App />);

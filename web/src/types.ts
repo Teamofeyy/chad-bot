@@ -1,0 +1,35 @@
+export interface Subject {
+  id: string;
+  title: string;
+  topics: string[];
+}
+
+export type FileFormat = 'PDF' | 'PPTX' | 'TXT';
+
+export interface FileCard {
+  id: string;
+  subject_id: string;
+  subject: string;
+  topic: string;
+  filename: string;
+  format: FileFormat;
+  size: number;
+  published: boolean;
+}
+
+export interface AppConfig {
+  botUrl?: string;
+  maxUploadBytes: number;
+}
+
+export type Field = 'subject' | 'topic' | 'file';
+export type GuideLink = [label: string, url: string];
+
+export interface GuideCard {
+  title: string;
+  heading?: string;
+  subtitle: string;
+  text: string;
+  links?: GuideLink[];
+  details?: { title: string; text: string; links: GuideLink[] }[];
+}
