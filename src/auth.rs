@@ -12,6 +12,7 @@ use crate::error::{Error, Result};
 
 const MAX_AGE: u64 = 24 * 60 * 60;
 const DOWNLOAD_AGE: u64 = 5 * 60;
+pub const MAX_USER_ID: i64 = (1 << 52) - 1;
 
 #[derive(Debug, Deserialize, Serialize)]
 pub struct User {
@@ -48,8 +49,8 @@ impl Auth {
         }
     }
 
-    pub fn is_admin(&self, user: &User) -> bool {
-        user.id == self.admin_id
+    pub fn is_owner(&self, id: i64) -> bool {
+        id == self.admin_id
     }
 
     pub fn user(&self, headers: &HeaderMap) -> Result<User> {
@@ -59,13 +60,6 @@ impl Auth {
             .and_then(|value| value.strip_prefix("tma "))
             .ok_or_else(Error::unauthorized)?;
         self.verify(token, now()).ok_or_else(Error::unauthorized)
-    }
-
-    pub fn admin(&self, headers: &HeaderMap) -> Result<User> {
-        let user = self.user(headers)?;
-        self.is_admin(&user)
-            .then_some(user)
-            .ok_or_else(Error::forbidden)
     }
 
     fn verify(&self, data: &str, now: u64) -> Option<User> {
@@ -87,12 +81,17 @@ impl Auth {
             return None;
         }
         let user: User = serde_json::from_str(fields.get("user")?).ok()?;
-        (user.id > 0).then_some(user)
+        (1..=MAX_USER_ID).contains(&user.id).then_some(user)
     }
 
-    pub fn sign_download(&self, file: Uuid, privileged: bool) -> (u64, String) {
+    pub fn sign_download(
+        &self,
+        file: Uuid,
+        privileged: bool,
+        issuer: Option<i64>,
+    ) -> (u64, String) {
         let expires = now() + DOWNLOAD_AGE;
-        let data = download_data(file, expires, privileged);
+        let data = download_data(file, expires, privileged, issuer);
         (
             expires,
             hex(hmac::sign(&self.download, data.as_bytes()).as_ref()),
@@ -104,11 +103,12 @@ impl Auth {
         file: Uuid,
         expires: u64,
         privileged: bool,
+        issuer: Option<i64>,
         signature: &str,
     ) -> bool {
         expires >= now()
             && unhex(signature).is_some_and(|tag| {
-                let data = download_data(file, expires, privileged);
+                let data = download_data(file, expires, privileged, issuer);
                 hmac::verify(&self.download, data.as_bytes(), &tag).is_ok()
             })
     }
@@ -121,8 +121,11 @@ fn now() -> u64 {
         .as_secs()
 }
 
-fn download_data(file: Uuid, expires: u64, privileged: bool) -> String {
-    format!("{file}:{expires}:{privileged}")
+fn download_data(file: Uuid, expires: u64, privileged: bool, issuer: Option<i64>) -> String {
+    match issuer {
+        Some(issuer) => format!("{file}:{expires}:{privileged}:{issuer}"),
+        None => format!("{file}:{expires}:{privileged}"),
+    }
 }
 
 pub fn mac(key: &[u8], data: &[u8]) -> [u8; 32] {
@@ -169,7 +172,7 @@ mod tests {
             .append_pair("hash", &hash)
             .append_pair("query_id", "abc")
             .finish();
-        assert!(auth.is_admin(&auth.verify(&input, 100000).unwrap()));
+        assert!(auth.is_owner(auth.verify(&input, 100000).unwrap().id));
         assert!(
             auth.verify(&input.replace("%3A42", "%3A43"), 100001)
                 .is_none()
@@ -185,10 +188,14 @@ mod tests {
     fn download_link_is_bound_to_file_and_privilege() {
         let auth = Auth::new("test:secret", 42);
         let id = Uuid::new_v4();
-        let (expires, signature) = auth.sign_download(id, false);
-        assert!(auth.verify_download(id, expires, false, &signature));
-        assert!(!auth.verify_download(id, expires, true, &signature));
-        assert!(!auth.verify_download(Uuid::new_v4(), expires, false, &signature));
-        assert!(!auth.verify_download(id, expires + 100, false, &signature));
+        let (expires, signature) = auth.sign_download(id, false, None);
+        assert!(auth.verify_download(id, expires, false, None, &signature));
+        assert!(!auth.verify_download(id, expires, true, None, &signature));
+        assert!(!auth.verify_download(Uuid::new_v4(), expires, false, None, &signature));
+        assert!(!auth.verify_download(id, expires + 100, false, None, &signature));
+        let (expires, signature) = auth.sign_download(id, true, Some(99));
+        assert!(auth.verify_download(id, expires, true, Some(99), &signature));
+        assert!(!auth.verify_download(id, expires, true, None, &signature));
+        assert!(!auth.verify_download(id, expires, true, Some(42), &signature));
     }
 }

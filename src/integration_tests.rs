@@ -73,6 +73,80 @@ async fn set_publication(app: &Router, id: Uuid, admin: &str, published: bool) -
     .await
 }
 
+async fn check_admin_roles(api: &Router, owner: &str, delegate: &str, file: Uuid) {
+    let profile = |user: &str| Request::get("/api/me").header(header::AUTHORIZATION, user);
+    let moderation = Request::get("/api/admin/materials").header(header::AUTHORIZATION, delegate);
+    assert_eq!(
+        request(api, moderation, Body::empty()).await.status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        response_json(request(api, profile(delegate), Body::empty()).await).await,
+        json!({"isAdmin": false, "canManageAdmins": false})
+    );
+
+    for (actor, target, enabled, expected) in [
+        (delegate, 100, true, StatusCode::FORBIDDEN),
+        (owner, 42, false, StatusCode::BAD_REQUEST),
+        (owner, 0, true, StatusCode::BAD_REQUEST),
+        (owner, 101, true, StatusCode::NO_CONTENT),
+        (owner, 101, true, StatusCode::NO_CONTENT),
+        (delegate, 101, false, StatusCode::FORBIDDEN),
+        (delegate, 100, true, StatusCode::FORBIDDEN),
+    ] {
+        let change = Request::put(format!("/api/admin/members/{target}"))
+            .header(header::AUTHORIZATION, actor)
+            .header(header::CONTENT_TYPE, "application/json");
+        let body = Body::from(json!({"enabled": enabled}).to_string());
+        assert_eq!(request(api, change, body).await.status(), expected);
+    }
+    assert_eq!(
+        response_json(request(api, profile(delegate), Body::empty()).await).await,
+        json!({"isAdmin": true, "canManageAdmins": false})
+    );
+    let members = Request::get("/api/admin/members").header(header::AUTHORIZATION, owner);
+    assert_eq!(
+        response_json(request(api, members, Body::empty()).await).await,
+        json!({"owner": "42", "members": ["101"]})
+    );
+    assert_eq!(
+        set_publication(api, file, delegate, true).await["published"],
+        true
+    );
+    assert_eq!(
+        set_publication(api, file, delegate, false).await["published"],
+        false
+    );
+
+    let link = Request::put(format!("/api/materials/{file}/link?admin=true"))
+        .header(header::AUTHORIZATION, delegate);
+    let link = response_json(request(api, link, Body::empty()).await).await;
+    let url = Url::parse(link["url"].as_str().unwrap()).unwrap();
+    let download = || Request::get(&url[url::Position::BeforePath..]);
+    assert_eq!(
+        request(api, download(), Body::empty()).await.status(),
+        StatusCode::OK
+    );
+
+    let revoke = Request::put("/api/admin/members/101")
+        .header(header::AUTHORIZATION, owner)
+        .header(header::CONTENT_TYPE, "application/json");
+    assert_eq!(
+        request(api, revoke, Body::from(r#"{"enabled":false}"#))
+            .await
+            .status(),
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        response_json(request(api, profile(delegate), Body::empty()).await).await,
+        json!({"isAdmin": false, "canManageAdmins": false})
+    );
+    assert_eq!(
+        request(api, download(), Body::empty()).await.status(),
+        StatusCode::NOT_FOUND
+    );
+}
+
 #[tokio::test]
 #[ignore = "requires disposable PostgreSQL and RustFS services"]
 async fn proposal_delivery_publication_and_download() {
@@ -179,6 +253,7 @@ async fn proposal_delivery_publication_and_download() {
         assert!(upload.contains(TEXT));
         assert!(upload.contains(&format!("proposal={id}")));
     }
+    check_admin_roles(&api, &admin, &other_student, id).await;
     let url = format!("/api/materials/{id}/link");
     for owner in [&student, &other_student] {
         assert_eq!(

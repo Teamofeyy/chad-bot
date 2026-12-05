@@ -89,7 +89,37 @@ impl Db {
     pub async fn migrate(&self) -> Result<()> {
         self.run(|db| {
             db.command(include_str!("../migrations/001_catalog.sql"))?;
-            db.command(include_str!("../migrations/002_docx.sql"))
+            db.command(include_str!("../migrations/002_docx.sql"))?;
+            db.command(include_str!("../migrations/003_admins.sql"))
+        })
+        .await
+    }
+
+    pub async fn is_admin(&self, id: i64) -> Result<bool> {
+        self.run(move |db| {
+            Ok(db
+                .one::<bool>(
+                    "SELECT to_jsonb(true) FROM admins WHERE user_id = $1::bigint",
+                    &[&id.to_string()],
+                )?
+                .is_some())
+        })
+        .await
+    }
+
+    pub async fn admins(&self, owner: i64) -> Result<Vec<String>> {
+        self.run(move |db| db.query("SELECT to_jsonb(user_id::text) FROM admins WHERE user_id <> $1::bigint ORDER BY user_id", &[&owner.to_string()])).await
+    }
+
+    pub async fn set_admin(&self, id: i64, enabled: bool) -> Result<()> {
+        let sql = if enabled {
+            "INSERT INTO admins (user_id) VALUES ($1::bigint) ON CONFLICT DO NOTHING RETURNING to_jsonb(true)"
+        } else {
+            "DELETE FROM admins WHERE user_id = $1::bigint RETURNING to_jsonb(true)"
+        };
+        self.run(move |db| {
+            db.query::<bool>(sql, &[&id.to_string()])?;
+            Ok(())
         })
         .await
     }

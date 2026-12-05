@@ -169,12 +169,9 @@ impl Bot {
             .and_then(|text| text.split_whitespace().next())
             .map(|command| command.split('@').next().unwrap_or_default());
         let text = match command {
-            Some("/start") => {
-                "Привет! Здесь материалы для первокурсников факультета „Прикладная лингвистика“ ДГТУ и подсказки по учёбе и кампусу."
-            }
-            Some("/help") => {
-                "В приложении можно найти предмет, открыть справочник первокурсника или предложить материал."
-            }
+            Some("/start") => "Привет! Здесь материалы первого курса кафедры «Мировые языки и культуры» ДГТУ и подсказки по учёбе и кампусу.".to_owned(),
+            Some("/help") => "В приложении можно найти предмет, открыть справочник первокурсника или предложить материал. Команда /id покажет твой Telegram ID.".to_owned(),
+            Some("/id") => format!("Твой Telegram ID: {}", message.chat.id),
             _ => return,
         };
         if let Err(error) = self.call::<Delivered>("sendMessage", json!({

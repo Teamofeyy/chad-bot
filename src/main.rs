@@ -25,7 +25,7 @@ use url::Url;
 use uuid::Uuid;
 
 use crate::{
-    auth::Auth,
+    auth::{Auth, MAX_USER_ID, User},
     bot::Bot,
     db::{Db, Material},
     error::{Error, Result},
@@ -45,6 +45,33 @@ struct App {
 }
 
 type AppState = Arc<App>;
+
+impl App {
+    async fn is_admin(&self, id: i64) -> Result<bool> {
+        if self.auth.is_owner(id) {
+            return Ok(true);
+        }
+        self.db.is_admin(id).await
+    }
+
+    async fn admin(&self, headers: &HeaderMap) -> Result<User> {
+        let user = self.auth.user(headers)?;
+        self.is_admin(user.id)
+            .await?
+            .then_some(user)
+            .ok_or_else(Error::forbidden)
+    }
+
+    fn owner(&self, headers: &HeaderMap) -> Result<i64> {
+        let id = self.auth.user(headers)?.id;
+        self.auth.is_owner(id).then_some(id).ok_or_else(|| {
+            Error::new(
+                StatusCode::FORBIDDEN,
+                "Списком администраторов управляет главный администратор.",
+            )
+        })
+    }
+}
 
 #[tokio::main]
 async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
@@ -69,7 +96,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         return Err("TELEGRAM_BOT_USERNAME has an invalid format".into());
     }
     let admin_id = required("TELEGRAM_ADMIN_ID")?.parse::<i64>()?;
-    if admin_id <= 0 {
+    if !(1..=MAX_USER_ID).contains(&admin_id) {
         return Err("TELEGRAM_ADMIN_ID must be the positive ID of a private chat".into());
     }
     let base = Url::parse(&required("PUBLIC_URL")?)?;
@@ -158,6 +185,8 @@ fn routes(app: AppState) -> Router {
         .route("/api/materials", get(catalog).post(add_material))
         .route("/api/proposals", post(propose))
         .route("/api/admin/materials", get(admin_catalog))
+        .route("/api/admin/members", get(admin_members))
+        .route("/api/admin/members/{id}", put(set_admin_member))
         .route(
             "/api/admin/materials/{id}",
             get(admin_material).put(set_published),
@@ -220,7 +249,48 @@ async fn config(State(app): State<AppState>) -> Json<Value> {
 
 async fn me(State(app): State<AppState>, headers: HeaderMap) -> Result<Json<Value>> {
     let user = app.auth.user(&headers)?;
-    Ok(Json(json!({"isAdmin": app.auth.is_admin(&user)})))
+    Ok(Json(json!({
+        "isAdmin": app.is_admin(user.id).await?,
+        "canManageAdmins": app.auth.is_owner(user.id),
+    })))
+}
+
+async fn admin_members(
+    State(app): State<AppState>,
+    headers: HeaderMap,
+) -> Result<impl IntoResponse> {
+    let owner = app.owner(&headers)?;
+    Ok((
+        [(header::CACHE_CONTROL, "no-store")],
+        Json(json!({ "owner": owner.to_string(), "members": app.db.admins(owner).await? })),
+    ))
+}
+
+#[derive(Deserialize)]
+struct AdminMember {
+    enabled: bool,
+}
+
+async fn set_admin_member(
+    State(app): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Json(input): Json<AdminMember>,
+) -> Result<StatusCode> {
+    let owner = app.owner(&headers)?;
+    let id = id
+        .parse::<i64>()
+        .ok()
+        .filter(|id| (1..=MAX_USER_ID).contains(id))
+        .ok_or_else(|| Error::new(StatusCode::BAD_REQUEST, "Укажи числовой Telegram ID."))?;
+    if id == owner {
+        return Err(Error::new(
+            StatusCode::BAD_REQUEST,
+            "Главный администратор задаётся в настройках сервера.",
+        ));
+    }
+    app.db.set_admin(id, input.enabled).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn subjects(State(app): State<AppState>, headers: HeaderMap) -> Result<Json<Value>> {
@@ -274,7 +344,7 @@ async fn store_upload(
     let user = if proposal {
         app.auth.user(&headers)?
     } else {
-        app.auth.admin(&headers)?
+        app.admin(&headers).await?
     };
     let id = headers
         .get("idempotency-key")
@@ -385,7 +455,7 @@ async fn admin_catalog(
     State(app): State<AppState>,
     headers: HeaderMap,
 ) -> Result<impl IntoResponse> {
-    app.auth.admin(&headers)?;
+    app.admin(&headers).await?;
     let materials = app.db.catalog(true).await?;
     Ok((
         [(header::CACHE_CONTROL, "no-store")],
@@ -400,7 +470,7 @@ async fn admin_material(
     Path(id): Path<Uuid>,
     headers: HeaderMap,
 ) -> Result<Json<Value>> {
-    app.auth.admin(&headers)?;
+    app.admin(&headers).await?;
     let material = app.db.find(id).await?.ok_or_else(Error::missing)?;
     Ok(Json(
         json!({"file": material.card(), "sender": material.sender_name}),
@@ -418,7 +488,7 @@ async fn set_published(
     headers: HeaderMap,
     Json(input): Json<Publication>,
 ) -> Result<Json<Value>> {
-    app.auth.admin(&headers)?;
+    app.admin(&headers).await?;
     let material = app.db.set_published(id, input.published).await?;
     Ok(Json(json!(material.card())))
 }
@@ -435,20 +505,26 @@ async fn download_link(
     Query(query): Query<LinkRequest>,
     headers: HeaderMap,
 ) -> Result<Json<Value>> {
-    if query.admin {
-        app.auth.admin(&headers)?;
+    let issuer = if query.admin {
+        let id = app.admin(&headers).await?.id;
+        (!app.auth.is_owner(id)).then_some(id)
     } else {
         app.auth.user(&headers)?;
-    }
+        None
+    };
     let material = find_visible(&app, id, query.admin).await?;
-    let (expires, sig) = app.auth.sign_download(id, query.admin);
-    let url = app
+    let (expires, sig) = app.auth.sign_download(id, query.admin, issuer);
+    let mut url = app
         .base
         .join(&format!(
             "/download/{id}?expires={expires}&admin={}&sig={sig}",
             query.admin
         ))
         .map_err(|error| Error::internal("download URL", error))?;
+    if let Some(issuer) = issuer {
+        url.query_pairs_mut()
+            .append_pair("issuer", &issuer.to_string());
+    }
     Ok(Json(
         json!({"url": url.as_str(), "filename": material.filename}),
     ))
@@ -459,6 +535,7 @@ struct DownloadQuery {
     expires: u64,
     admin: bool,
     sig: String,
+    issuer: Option<i64>,
 }
 
 async fn download(
@@ -469,7 +546,12 @@ async fn download(
 ) -> Result<Response> {
     if !app
         .auth
-        .verify_download(id, query.expires, query.admin, &query.sig)
+        .verify_download(id, query.expires, query.admin, query.issuer, &query.sig)
+    {
+        return Err(Error::missing());
+    }
+    if let Some(issuer) = query.issuer
+        && !app.is_admin(issuer).await?
     {
         return Err(Error::missing());
     }
@@ -611,9 +693,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn private_routes_reject_missing_and_non_admin_identity_before_database_access() {
+    async fn private_routes_require_auth_and_admin_management_requires_owner() {
         let api = test_routes(PathBuf::from("web/out"));
-        for path in ["/api/materials", "/api/admin/materials"] {
+        for path in [
+            "/api/materials",
+            "/api/admin/materials",
+            "/api/admin/members",
+        ] {
             let request = Request::get(path).body(Body::empty()).unwrap();
             assert_eq!(
                 api.clone().oneshot(request).await.unwrap().status(),
@@ -634,16 +720,18 @@ mod tests {
         let header = format!("tma {signed}");
         let id = Uuid::new_v4();
         let requests = [
-            Request::get("/api/admin/materials"),
-            Request::get(format!("/api/admin/materials/{id}")),
-            Request::put(format!("/api/materials/{id}/link?admin=true")),
-            Request::post("/api/materials?subject=history&topic=Lecture".to_owned()),
-        ];
-        for request in requests {
-            let request = request
-                .header(header::AUTHORIZATION, &header)
+            Request::get("/api/admin/members")
                 .body(Body::empty())
-                .unwrap();
+                .unwrap(),
+            Request::put("/api/admin/members/99")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(r#"{"enabled":false}"#))
+                .unwrap(),
+        ];
+        for mut request in requests {
+            request
+                .headers_mut()
+                .insert(header::AUTHORIZATION, header.parse().unwrap());
             assert_eq!(
                 api.clone().oneshot(request).await.unwrap().status(),
                 StatusCode::FORBIDDEN

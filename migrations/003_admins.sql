@@ -1,0 +1,3 @@
+CREATE TABLE IF NOT EXISTS admins (
+    user_id bigint PRIMARY KEY CHECK (user_id BETWEEN 1 AND 4503599627370495)
+);
