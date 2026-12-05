@@ -2,10 +2,13 @@ import type { MouseEvent } from 'react';
 import type { Field } from './types';
 
 type Insets = Record<'top' | 'bottom' | 'left' | 'right', number>;
-type TelegramEvent = 'safeAreaChanged' | 'contentSafeAreaChanged';
+type TelegramEvent = 'safeAreaChanged' | 'contentSafeAreaChanged' | 'themeChanged' | 'viewportChanged';
 
 export interface TelegramWebApp {
   initData: string;
+  colorScheme?: 'light' | 'dark';
+  viewportHeight?: number;
+  viewportStableHeight?: number;
   ready(): void;
   expand(): void;
   safeAreaInset?: Insets;
@@ -21,6 +24,7 @@ export interface TelegramWebApp {
   downloadFile?(file: { url: string; file_name: string }, callback: (accepted: boolean) => void): void;
   isVersionAtLeast?(version: string): boolean;
   openLink?(url: string): void;
+  openTelegramLink?(url: string): void;
 }
 
 declare global {
@@ -94,7 +98,7 @@ export async function json<T>(path: string, options?: RequestInit): Promise<T> {
 
 export async function upload(path: UploadPath, subject: string, topic: string, file: File, key: string, onProgress: (progress: number) => void): Promise<void> {
   if (localPreview) {
-    (await import('./preview')).upload(path, subject, topic, file, key, onProgress);
+    await (await import('./preview')).upload(path, subject, topic, file, key, onProgress);
     return;
   }
   return new Promise((resolve, reject) => {
@@ -124,7 +128,10 @@ export async function upload(path: UploadPath, subject: string, topic: string, f
 
 export function openExternal(event: MouseEvent<HTMLAnchorElement>, url: string) {
   const telegram = getTelegram();
-  if (telegram?.openLink && url.startsWith('https://')) {
+  if (telegram?.openTelegramLink && url.startsWith('https://t.me/')) {
+    event.preventDefault();
+    telegram.openTelegramLink(url);
+  } else if (telegram?.openLink && url.startsWith('https://')) {
     event.preventDefault();
     telegram.openLink(url);
   }

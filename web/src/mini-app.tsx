@@ -3,18 +3,19 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import { ApiError, api, errorMessage, getTelegram, json, loadTelegram, localPreview, openExternal, upload } from './api';
+import { searchCatalog } from './catalog-search';
 import { guide } from './guide';
 import type { AppConfig, Field, FileCard, GuideCard, GuideLink, Subject as CatalogSubject } from './types';
 
 const tabs = [
-  ['catalog', 'Материалы'], ['guide', 'Новичкам'], ['offer', 'Предложить'],
+  ['catalog', 'Материалы', 'books'], ['guide', 'Новичкам', 'compass'], ['offer', 'Предложить', 'upload'],
 ] as const;
 
 type Screen =
   | { name: 'catalog' | 'guide' | 'sent' | 'admin' | 'publish' }
   | { name: 'offer'; subject?: string }
   | { name: 'subject'; subject: CatalogSubject }
-  | { name: 'topic'; file: FileCard }
+  | { name: 'topic'; file: FileCard; target?: string }
   | { name: 'read'; file: FileCard }
   | { name: 'guideDetail'; item: GuideCard }
   | { name: 'proposal'; id: string };
@@ -32,9 +33,14 @@ export default function MiniApp() {
   const [catalog, setCatalog] = useState<'waiting' | 'failed' | 'ready'>('waiting');
   const [stack, setStack] = useState<Screen[]>([screenRoot]);
   const [search, setSearch] = useState('');
-  const scroll = useRef(0);
+  const scroll = useRef(new WeakMap<Screen, number>());
   const active = stack.at(-1) ?? screenRoot;
-  const isDeep = stack.length > 1 || active.name === 'admin';
+  const parent = stack.at(-2);
+  const canRestoreScroll = auth === 'ready' && (active.name !== 'catalog' || catalog === 'ready');
+
+  const loadConfig = useCallback(() => {
+    json<AppConfig>('/config').then(setConfig).catch(() => {});
+  }, []);
 
   const loadCatalog = useCallback(async () => {
     setCatalog('waiting');
@@ -64,32 +70,63 @@ export default function MiniApp() {
   }, [loadCatalog]);
 
   useEffect(() => {
-    let active = true;
+    let mounted = true;
+    let keyboardFrame = 0;
+    const root = document.documentElement;
+    const viewport = window.visualViewport;
     const updateInsets = () => {
       const telegram = getTelegram();
       for (const edge of ['top', 'bottom', 'left', 'right'] as const) {
         const inset = (telegram?.safeAreaInset?.[edge] || 0) + (telegram?.contentSafeAreaInset?.[edge] || 0);
-        document.documentElement.style.setProperty(`--safe-${edge}`, `${inset}px`);
+        root.style.setProperty(`--safe-${edge}`, `${inset}px`);
       }
     };
-    json<AppConfig>('/config').then(setConfig).catch(() => {});
+    const updateTheme = () => {
+      const telegram = getTelegram();
+      if (telegram?.initData && telegram.colorScheme) root.dataset.theme = telegram.colorScheme;
+    };
+    const updateKeyboard = () => {
+      cancelAnimationFrame(keyboardFrame);
+      keyboardFrame = requestAnimationFrame(() => {
+        const telegram = getTelegram();
+        const visibleHeight = viewport ? viewport.height * viewport.scale : window.innerHeight;
+        const telegramReduction = (telegram?.viewportStableHeight ?? 0) - (telegram?.viewportHeight ?? 0);
+        const editing = document.activeElement?.matches('input[type="search"], input[type="text"]');
+        root.toggleAttribute('data-keyboard', Boolean(editing && Math.max(window.innerHeight - visibleHeight, telegramReduction) > 100));
+      });
+    };
+    viewport?.addEventListener('resize', updateKeyboard);
+    document.addEventListener('focusin', updateKeyboard);
+    document.addEventListener('focusout', updateKeyboard);
+    loadConfig();
     void loadTelegram().then((telegram) => {
-      if (!active) return;
+      if (!mounted) return;
       telegram?.ready();
       telegram?.expand();
       updateInsets();
+      updateTheme();
       telegram?.onEvent?.('safeAreaChanged', updateInsets);
       telegram?.onEvent?.('contentSafeAreaChanged', updateInsets);
+      telegram?.onEvent?.('themeChanged', updateTheme);
+      telegram?.onEvent?.('viewportChanged', updateKeyboard);
       if (localPreview || telegram?.initData) void signIn();
       else setAuth('outside');
     });
     return () => {
-      active = false;
+      mounted = false;
       const telegram = getTelegram();
       telegram?.offEvent?.('safeAreaChanged', updateInsets);
       telegram?.offEvent?.('contentSafeAreaChanged', updateInsets);
+      telegram?.offEvent?.('themeChanged', updateTheme);
+      telegram?.offEvent?.('viewportChanged', updateKeyboard);
+      viewport?.removeEventListener('resize', updateKeyboard);
+      document.removeEventListener('focusin', updateKeyboard);
+      document.removeEventListener('focusout', updateKeyboard);
+      cancelAnimationFrame(keyboardFrame);
+      delete root.dataset.theme;
+      root.removeAttribute('data-keyboard');
     };
-  }, [signIn]);
+  }, [loadConfig, signIn]);
 
   const back = useCallback(() => {
     setStack((current) => current.length > 1 ? current.slice(0, -1) : [screenRoot]);
@@ -97,50 +134,65 @@ export default function MiniApp() {
 
   useEffect(() => {
     const button = getTelegram()?.BackButton;
-    if (!isDeep || !button) return;
+    if (!parent || !button) return;
     button.onClick(back);
     button.show();
     return () => { button.offClick(back); button.hide(); };
-  }, [isDeep, back]);
+  }, [parent, back]);
 
   useLayoutEffect(() => {
-    window.scrollTo(0, active.name === 'catalog' ? scroll.current : 0);
-  }, [active]);
+    if (!canRestoreScroll) return;
+    const position = scroll.current.get(active);
+    const target = active.name === 'topic' && active.target && position === undefined
+      ? document.getElementById(`file-${active.target}`) : null;
+    if (target) {
+      target.focus({ preventScroll: true });
+      target.scrollIntoView({ block: 'nearest' });
+    } else {
+      document.querySelector<HTMLElement>('#content h1')?.focus({ preventScroll: true });
+      window.scrollTo(0, position ?? 0);
+    }
+  }, [active, canRestoreScroll]);
 
   function navigate(next: Screen, replace = false) {
-    if (active.name === 'catalog') scroll.current = window.scrollY;
+    if (replace && stack.length === 1 && active.name === next.name) return;
+    scroll.current.set(active, window.scrollY);
     setStack((current) => replace ? [next] : [...current, next]);
   }
 
   if (auth === 'outside') return <main className="gate">
     <Brand />
     <h1>Открой приложение через Telegram</h1>
-    {config.botUrl && <a className="button primary" href={config.botUrl}>Открыть бота</a>}
+    {config.botUrl ? <a className="button primary" href={config.botUrl}>Открыть бота</a> : <button className="button secondary" onClick={loadConfig}>Загрузить ссылку на бота</button>}
   </main>;
 
   if (auth !== 'ready') return <main className="gate">
     <Brand />
-    {auth === 'waiting' ? <p role="status">Загрузка…</p> : <Retry action={signIn} text="Не удалось открыть приложение." />}
+    {auth === 'waiting' ? <Loading /> : <Retry action={signIn} text="Не удалось открыть приложение." />}
   </main>;
 
   const selectedTab = stack[0].name;
-  const formProps = { subjects, maxBytes: config.maxUploadBytes, retry: loadCatalog };
+  const formProps = { subjects, maxBytes: config.maxUploadBytes, retry: loadCatalog, loading: catalog === 'waiting' };
+  const inAdmin = active.name === 'admin' || active.name === 'publish' || active.name === 'proposal';
   return <>
     <header className="top">
-      <div className="container top-inner">
+      <div className="shell top-inner">
         <Brand />
-        {isAdmin && active.name !== 'admin' && <button className="quiet" onClick={() => navigate({ name: 'admin' })}>Админка</button>}
+        {isAdmin && !inAdmin && <button className="button secondary" onClick={() => navigate({ name: 'admin' })}>Админка</button>}
       </div>
     </header>
-    <main className="container content" id="content">
-      {localPreview && <div className="preview-note">
-        <span>Локальный просмотр. Отправка в Telegram отключена.</span>
-        <a href={isAdmin ? './' : '?admin=1'}>{isAdmin ? 'Режим студента' : 'Режим администратора'}</a>
-      </div>}
-      {isDeep && <button className="back" onClick={back}>Назад</button>}
+    <main className="shell content" id="content">
+      {parent && <button className="back" onClick={back}>
+        <Icon name="back" />{parent.name === 'catalog' ? search.trim() ? 'К результатам' : 'К материалам'
+          : parent.name === 'subject' ? 'К темам' : parent.name === 'topic' ? 'К теме'
+          : parent.name === 'guide' ? 'К справочнику' : parent.name === 'admin' ? 'К списку материалов' : 'Назад'}
+      </button>}
       {active.name === 'catalog' && <>
-        <Heading title="Материалы" subtitle="Лекции, практика и учебники для первокурсников." />
-        {catalog === 'waiting' ? <p role="status">Загрузка…</p> : catalog === 'failed' ? <Retry action={loadCatalog} /> :
+        <div className="catalog-header">
+          <Heading title="Материалы" subtitle="Лекции, конспекты и учебники" />
+          <SearchBox search={search} setSearch={setSearch} />
+        </div>
+        {catalog === 'waiting' ? <Loading text="Загружаем материалы…" /> : catalog === 'failed' ? <Retry action={loadCatalog} /> :
           <Catalog subjects={subjects} materials={materials} search={search} setSearch={setSearch} navigate={navigate} />}
       </>}
       {active.name === 'subject' && <Subject screen={active} materials={materials} navigate={navigate} />}
@@ -148,55 +200,111 @@ export default function MiniApp() {
       {active.name === 'read' && <Reader file={active.file} />}
       {active.name === 'guide' && <>
         <Heading title="Новичкам" />
-        <div className="card-list">{guide.map((item) => <Row key={item.title} title={item.title} detail={item.subtitle} action={() => navigate({ name: 'guideDetail', item })} />)}</div>
+        <div className="card-list guide-list">{guide.map((item) => <Row key={item.title} icon="compass" title={item.title} detail={item.subtitle} action={() => navigate({ name: 'guideDetail', item })} />)}</div>
       </>}
       {active.name === 'guideDetail' && <GuideDetail item={active.item} />}
       {active.name === 'offer' && <>
-        <Heading title="Предложить файл" subtitle={localPreview ? 'Выбери предмет, тему и тестовый файл.' : 'Выбери предмет и тему. Бот отправит файл администратору.'} />
+        <Heading title="Предложить файл" subtitle="После проверки файл появится в каталоге." />
         <FileForm key="proposal-upload" {...formProps} preset={active.subject} onDone={() => navigate({ name: 'sent' }, true)} />
       </>}
-      {active.name === 'sent' && <>
+      {active.name === 'sent' && <div className="notice success" role="status">
         <Heading title={localPreview ? 'Форма проверена' : 'Файл отправлен'}
           subtitle={localPreview ? 'Тестовый файл остался в браузере.' : 'Администратор получил предложение в Telegram.'} />
         <button className="button primary" onClick={() => navigate(screenRoot, true)}>К материалам</button>
-      </>}
+      </div>}
       {active.name === 'admin' && isAdmin && <>
         <Heading title="Админка" subtitle="Публикация материалов в общем каталоге." />
-        <button className="button primary" onClick={() => navigate({ name: 'publish' })}>Добавить материал</button>
+        <button className="button primary mb-4" onClick={() => navigate({ name: 'publish' })}><Icon name="plus" />Добавить материал</button>
         <AdminMaterials navigate={navigate} />
       </>}
       {active.name === 'publish' && isAdmin && <>
         <Heading title="Добавить материал" />
-        <FileForm key="admin-upload" admin {...formProps} onDone={() => { loadCatalog(); back(); }} />
+        <FileForm key="admin-upload" admin {...formProps} onDone={() => { void loadCatalog(); back(); }} />
       </>}
       {active.name === 'proposal' && isAdmin && <Publication id={active.id} onChange={loadCatalog} />}
+      {localPreview && <div className="preview-note">
+        <span>Демо · данные в этой вкладке</span>
+        <a href={isAdmin ? './' : '?admin=1'}>{isAdmin ? 'Режим студента' : 'Режим администратора'}</a>
+      </div>}
     </main>
     <nav className="tabs" aria-label="Разделы">
-      <div className="container nav-inner">
-        {tabs.map(([name, label]) => <button key={name} onClick={() => navigate({ name }, true)}
-          aria-current={selectedTab === name || (name === 'offer' && selectedTab === 'sent') ? 'page' : undefined}>{label}</button>)}
+      <div className="shell nav-inner">
+        {tabs.map(([name, label, icon]) => <button key={name} onClick={() => navigate(name === 'catalog' ? screenRoot : { name }, true)}
+          aria-current={selectedTab === name || (name === 'offer' && selectedTab === 'sent') ? 'page' : undefined}>
+          <Icon name={icon} />{label}
+        </button>)}
       </div>
     </nav>
   </>;
 }
 
 function Brand() {
-  return <div className="brand"><span className="brand-mark" aria-hidden="true">ДГТУ</span><span>Прикладная лингвистика</span></div>;
+  return <div className="brand">
+    <span className="brand-mark">ДГТУ</span>
+    <span>Прикладная лингвистика<small>1 курс</small></span>
+  </div>;
 }
 
-function Heading({ title, subtitle }: { title: string; subtitle?: string }) {
-  return <div className="heading"><h1>{title}</h1>{subtitle && <p>{subtitle}</p>}</div>;
+function Heading({ title, subtitle, context }: { title: string; subtitle?: string; context?: string }) {
+  return <div className="heading">
+    {context && <p className="context">{context}</p>}
+    <h1 tabIndex={-1}>{title}</h1>
+    {subtitle && <p className="subtitle">{subtitle}</p>}
+  </div>;
+}
+
+const icons = {
+  books: 'M3 19V5a1 1 0 0 1 1-1h4v15zm5 0V6h5v13zm5-13 4.5-2L22 17l-4.5 2zM3 15h5m0-3h5',
+  compass: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18m3 6-2 4-4 2 2-4z',
+  upload: 'M12 16V4m-5 5 5-5 5 5M4 15v4a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4',
+  search: 'm15.5 15.5 4 4M17 11a6 6 0 1 1-12 0 6 6 0 0 1 12 0',
+  close: 'm6 6 12 12M6 18 18 6',
+  back: 'm10 6-6 6 6 6m-6-6h16',
+  next: 'm9 6 6 6-6 6',
+  folder: 'M4 7a1 1 0 0 1 1-1h5l2 2h7a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1z',
+  file: 'M7 3h7l4 4v13a1 1 0 0 1-1 1H7a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1m6 0v5h5m-8 4h4m-4 4h4',
+  download: 'M12 4v12m-5-5 5 5 5-5M4 16v3a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-3',
+  read: 'M12 6v14m0-14c-3-2-6-2-9-1v13c3-1 6-1 9 2 3-3 6-3 9-2V5c-3-1-6-1-9 1',
+  plus: 'M12 5v14M5 12h14',
+} as const;
+
+function Icon({ name }: { name: keyof typeof icons }) {
+  return <svg className="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7"
+    strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={icons[name]} /></svg>;
+}
+
+function Loading({ text = 'Загрузка…' }: { text?: string }) {
+  return <p className="notice loading" role="status">{text}</p>;
 }
 
 function Retry({ action, text = 'Не удалось загрузить материалы.' }: { action: () => void; text?: string }) {
-  return <div className="notice" role="alert"><p>{text}</p><button className="button secondary" onClick={action}>Повторить</button></div>;
+  return <div className="notice notice-error"><p role="alert">{text}</p><button className="button secondary" onClick={action}>Повторить</button></div>;
 }
 
-function Row({ title, detail, action, trailing }: { title: string; detail?: string; action: () => void; trailing?: number }) {
+function Row({ title, detail, action, icon, published }: {
+  title: string; detail?: string; action: () => void; icon: keyof typeof icons; published?: boolean;
+}) {
   return <button className="row" type="button" onClick={action}>
-    <span><strong>{title}</strong>{detail && <small>{detail}</small>}</span>
-    {trailing && <span className="row-note">{trailing}</span>}
+    <span className="icon-tile"><Icon name={icon} /></span>
+    <span className="row-text">
+      <strong>{title}</strong>{detail && <small>{detail}</small>}
+      {published !== undefined && <PublicationStatus published={published} />}
+    </span>
+    <span className="row-arrow"><Icon name="next" /></span>
   </button>;
+}
+
+function SearchBox({ search, setSearch }: Pick<CatalogProps, 'search' | 'setSearch'>) {
+  const input = useRef<HTMLInputElement>(null);
+  return <div className="search-box" role="search">
+    <Icon name="search" />
+    <input id="catalog-search" ref={input} type="search" aria-label="Найти предмет, тему или файл" placeholder="Предмет, тема или файл"
+      value={search} onChange={(event) => setSearch(event.target.value)} />
+    {search && <button className="clear-search" type="button" aria-label="Очистить запрос" onClick={() => {
+      setSearch('');
+      input.current?.focus();
+    }}><Icon name="close" /></button>}
+  </div>;
 }
 
 interface CatalogProps {
@@ -208,32 +316,39 @@ interface CatalogProps {
 }
 
 function Catalog({ subjects, materials, search, setSearch, navigate }: CatalogProps) {
-  const query = search.trim().toLocaleLowerCase('ru');
-  const visibleSubjects = subjects.filter(({ title }) => title.toLocaleLowerCase('ru').includes(query));
-  const groups = new Map<string, FileCard>();
-  if (query) for (const file of materials) {
-    if (!file.topic.toLocaleLowerCase('ru').includes(query)) continue;
-    groups.set(`${file.subject_id}:${file.topic}`, file);
-  }
+  const query = search.trim();
+  const matches = searchCatalog(subjects, materials, search);
+  const counts = new Map<string, number>();
+  for (const file of materials) counts.set(file.subject_id, (counts.get(file.subject_id) ?? 0) + 1);
+  const total = matches.subjects.length + matches.topics.length + matches.files.length;
   return <>
-    <input className="search" type="search" aria-label="Найти предмет или тему" placeholder="Найти предмет или тему"
-      value={search} onChange={(event) => setSearch(event.target.value)} />
-    {!materials.length && !query && <div className="notice"><p>Здесь пока нет материалов.</p>
-      <button className="button secondary" onClick={() => navigate({ name: 'offer' }, true)}>Предложить материал</button></div>}
-    {query && !visibleSubjects.length && !groups.size && <div className="notice">
-      <p>Ничего не нашли. Попробуй другое название.</p><button className="button secondary" onClick={() => setSearch('')}>Сбросить поиск</button>
+    <span className="sr-only" role="status">{query && `Результатов поиска: ${total}`}</span>
+    {query && !total && <div className="notice">
+      <p>Ничего не нашли. Попробуй другое название.</p><button className="button secondary" onClick={() => {
+        setSearch('');
+        document.getElementById('catalog-search')?.focus();
+      }}>Очистить поиск</button>
     </div>}
-    {Boolean(visibleSubjects.length) && <>
-      <h2>Предметы</h2>
-      <div className="card-list">{visibleSubjects.map((subject) => <Row key={subject.id} title={subject.title}
-        trailing={materials.filter((file) => file.subject_id === subject.id).length || undefined}
+    {Boolean(matches.subjects.length) && <section className="catalog-section">
+      <h2 className="section-title">Предметы</h2>
+      <div className="card-list">{matches.subjects.map((subject) => <Row key={subject.id} icon="folder" title={subject.title}
+        detail={fileCount(counts.get(subject.id) ?? 0)}
         action={() => navigate({ name: 'subject', subject })} />)}</div>
-    </>}
-    {Boolean(groups.size) && <>
-      <h2>Темы</h2>
-      <div className="card-list">{[...groups.values()].map((file) => <Row key={file.id} title={file.topic} detail={file.subject}
+    </section>}
+    {Boolean(matches.topics.length) && <section className="catalog-section">
+      <h2 className="section-title">Темы</h2>
+      <div className="card-list">{matches.topics.map((file) => <Row key={file.id} icon="books" title={file.topic} detail={file.subject}
         action={() => navigate({ name: 'topic', file })} />)}</div>
-    </>}
+    </section>}
+    {Boolean(matches.files.length) && <section className="catalog-section">
+      <h2 className="section-title">Файлы</h2>
+      <div className="card-list">{matches.files.map((file) => <Row key={file.id} icon="file" title={file.filename}
+        detail={`${file.format} · ${sizeLabel(file.size)} · ${file.subject} · ${file.topic}`}
+        action={() => navigate({ name: 'topic', file, target: file.id })} />)}</div>
+    </section>}
+    {!query && !materials.length && <div className="notice mt-4"><p>Здесь пока нет материалов.</p>
+      <button className="button secondary" onClick={() => navigate({ name: 'offer' }, true)}>Предложить материал</button>
+    </div>}
   </>;
 }
 
@@ -254,9 +369,12 @@ function Subject({ screen, materials, navigate }: CatalogScreenProps<'subject'>)
   }
   return <>
     <Heading title={subject.title} />
-    {topics.size ? <div className="card-list">{[...topics].map(([title, files]) => <Row key={title} title={title}
-      detail={[...new Set(files.map((file) => file.format === 'TXT' ? 'Расшифровка' : file.format))].join(' · ')}
-      action={() => navigate({ name: 'topic', file: files[0] })} />)}</div> : <div className="notice">
+    {topics.size ? <section>
+      <h2 className="section-title">Темы</h2>
+      <div className="card-list">{[...topics].map(([title, files]) => <Row key={title} icon="books" title={title}
+        detail={[fileCount(files.length), ...new Set(files.map((file) => file.format))].join(' · ')}
+        action={() => navigate({ name: 'topic', file: files[0] })} />)}</div>
+    </section> : <div className="notice">
       <p>Здесь пока нет материалов.</p><button className="button secondary" onClick={() => navigate({ name: 'offer', subject: subject.id })}>Предложить материал</button>
     </div>}
   </>;
@@ -266,16 +384,28 @@ function Topic({ screen, materials, navigate }: CatalogScreenProps<'topic'>) {
   const { file } = screen;
   const files = materials.filter((entry) => entry.subject_id === file.subject_id && entry.topic === file.topic);
   return <>
-    <Heading title={file.topic} subtitle={file.subject} />
-    {!files.length && <p role="status">Материал сейчас недоступен.</p>}
-    <div className="card-list">{files.map((entry) => <section key={entry.id} className="panel file-card">
-      <strong>{entry.filename}</strong><p className="meta">{entry.format} · {sizeLabel(entry.size)}</p>
+    <Heading title={file.topic} context={file.subject} />
+    <h2 className="section-title">Файлы к теме</h2>
+    {!files.length && <p className="notice" role="status">Материал сейчас недоступен.</p>}
+    <div className="card-list">{files.map((entry) => <section key={entry.id} id={`file-${entry.id}`} tabIndex={-1}
+      aria-label={entry.filename} className="panel file-card">
+      <FileSummary file={entry} />
       <div className="actions">
-        {entry.format === 'TXT' && <button className="button primary" onClick={() => navigate({ name: 'read', file: entry })}>Читать расшифровку</button>}
-        <Download file={entry} />
+        {entry.format === 'TXT' && <button className="button primary" onClick={() => navigate({ name: 'read', file: entry })}><Icon name="read" />Читать</button>}
+        <Download file={entry} primary={entry.format !== 'TXT'} />
       </div>
     </section>)}</div>
   </>;
+}
+
+function FileSummary({ file }: { file: FileCard }) {
+  return <div className="file-summary">
+    <span className="icon-tile"><Icon name="file" /></span>
+    <div className="min-w-0">
+      <strong>{file.filename}</strong>
+      <p className="file-meta"><span className="format">{file.format}</span><span>{sizeLabel(file.size)}</span></p>
+    </div>
+  </div>;
 }
 
 function Reader({ file }: { file: FileCard }) {
@@ -287,30 +417,46 @@ function Reader({ file }: { file: FileCard }) {
   }, [file.id]);
   useEffect(load, [load]);
   return <>
-    <Heading title={file.topic} subtitle="Расшифровка лекции" />
-    {state.status === 'loading' ? <p role="status">Загрузка…</p> : state.status === 'failed' ? <Retry action={load} text={state.error} /> : <>
+    <Heading title={file.topic} context={file.subject} />
+    <div className="reader-tools">
+      <p className="meta">Расшифровка · TXT · {sizeLabel(file.size)}</p>
       <Download file={file} />
-      <article className="reader">{state.data.split(/\r?\n\s*\r?\n/).map((part, index) => <p key={index}>{part}</p>)}</article>
-    </>}
+    </div>
+    {state.status === 'loading' ? <Loading text="Загружаем расшифровку…" /> : state.status === 'failed' ? <Retry action={load} text={state.error} /> :
+      <article className="panel reader">{state.data.split(/\r?\n\s*\r?\n/).map((part, index) => <p key={index}>{part}</p>)}</article>}
   </>;
 }
 
-function Download({ file, admin = false }: { file: FileCard; admin?: boolean }) {
+function Download({ file, admin = false, primary = false }: { file: FileCard; admin?: boolean; primary?: boolean }) {
   const [waiting, setWaiting] = useState(false);
-  const [fallback, setFallback] = useState('');
+  const [fallback, setFallback] = useState<{ url: string; filename: string } | null>(null);
   const [error, setError] = useState('');
-  const label = { PDF: 'Скачать PDF', PPTX: 'Скачать презентацию', DOCX: 'Скачать DOCX', TXT: 'Скачать TXT' }[file.format];
+  const trigger = useRef<HTMLButtonElement>(null);
+  const fallbackLink = useRef<HTMLAnchorElement>(null);
+  const label = file.format === 'TXT' ? 'Скачать оригинал' : 'Скачать';
+
+  useEffect(() => {
+    if (fallback && (document.activeElement === trigger.current || document.activeElement === document.body)) {
+      fallbackLink.current?.focus({ preventScroll: true });
+    }
+  }, [fallback]);
+
   async function prepare() {
     setWaiting(true);
     setError('');
+    setFallback(null);
     try {
       const link = await json<{ url: string; filename: string }>(`/materials/${file.id}/link${admin ? '?admin=true' : ''}`, { method: 'PUT' });
       const telegram = getTelegram();
-      if (telegram?.downloadFile && telegram?.isVersionAtLeast?.('8.0')) {
-        telegram.downloadFile({ url: link.url, file_name: link.filename }, (accepted) => { if (!accepted) setFallback(link.url); });
-      } else {
-        setFallback(link.url);
+      if (link.url.startsWith('https://') && telegram?.downloadFile && telegram.isVersionAtLeast?.('8.0')) {
+        try {
+          telegram.downloadFile({ url: link.url, file_name: link.filename }, (accepted) => { if (!accepted) setFallback(link); });
+          return;
+        } catch {
+          // A client can expose the method before its download dialog is available.
+        }
       }
+      setFallback(link);
     } catch {
       setError('Не удалось открыть скачивание. Попробуй ещё раз.');
     } finally {
@@ -318,9 +464,11 @@ function Download({ file, admin = false }: { file: FileCard; admin?: boolean }) 
     }
   }
   return <div className="download">
-    {fallback ? <a href={fallback} download={file.filename} target="_blank" rel="noreferrer" className="button secondary" onClick={() => {
-      window.setTimeout(() => setFallback(''), 0);
-    }}>Открыть скачивание</a> : <button className="button secondary" disabled={waiting} onClick={prepare}>{waiting ? 'Готовим файл…' : label}</button>}
+    <button ref={trigger} className={`button ${primary && !fallback ? 'primary' : 'secondary'}`} disabled={waiting} onClick={prepare}>
+      <Icon name="download" />{waiting ? 'Готовим файл…' : error ? 'Повторить скачивание' : fallback ? 'Обновить ссылку' : label}
+    </button>
+    {fallback && <a ref={fallbackLink} href={fallback.url} download={fallback.filename} target="_blank" rel="noreferrer"
+      className={`button ${primary ? 'primary' : 'secondary'}`} onClick={(event) => openExternal(event, fallback.url)}>Открыть ссылку на файл</a>}
     {error && <span className="field-error" role="alert">{error}</span>}
   </div>;
 }
@@ -332,9 +480,10 @@ interface FileFormProps {
   onDone: () => void;
   admin?: boolean;
   retry: () => void;
+  loading: boolean;
 }
 
-function FileForm({ subjects, preset = '', maxBytes, onDone, admin = false, retry }: FileFormProps) {
+function FileForm({ subjects, preset = '', maxBytes, onDone, admin = false, retry, loading }: FileFormProps) {
   const [subject, setSubject] = useState(preset);
   const [choice, setChoice] = useState('');
   const [title, setTitle] = useState('');
@@ -342,10 +491,17 @@ function FileForm({ subjects, preset = '', maxBytes, onDone, admin = false, retr
   const [progress, setProgress] = useState<number | null>(null);
   const [error, setError] = useState<{ message: string; field?: Field } | null>(null);
   const key = useRef<string | undefined>(undefined);
+  const form = useRef<HTMLFormElement>(null);
   const input = useRef<HTMLInputElement>(null);
   const topics = subjects.find((entry) => entry.id === subject)?.topics || [];
   const topic = choice === '__new' ? title.trim() : choice.replace(/^topic:/, '');
   const busy = progress !== null;
+
+  useEffect(() => {
+    if (!error?.field) return;
+    const target = error.field === 'file' ? 'choose-file' : error.field === 'topic' && choice === '__new' ? 'topic-name' : error.field;
+    document.getElementById(target)?.focus();
+  }, [error, choice]);
 
   function changed() {
     key.current = undefined;
@@ -359,13 +515,14 @@ function FileForm({ subjects, preset = '', maxBytes, onDone, admin = false, retr
     if (!topic) return setError({ field: 'topic', message: 'Выбери или укажи тему.' });
     if (!file) return setError({ field: 'file', message: 'Прикрепи файл.' });
     if (!/\.(pdf|pptx|docx|txt)$/i.test(file.name)) return setError({ field: 'file', message: 'Поддерживаются PDF, PPTX, DOCX и TXT.' });
-    if (file.size > maxBytes) return setError({ field: 'file', message: 'Файл больше 150 МБ. Выбери файл меньшего размера.' });
+    if (file.size === 0) return setError({ field: 'file', message: 'Файл пустой. Выбери другой файл.' });
+    if (file.size > maxBytes) return setError({ field: 'file', message: `Файл больше ${sizeLabel(maxBytes)}. Выбери файл меньшего размера.` });
     key.current ||= crypto.randomUUID();
     setProgress(0);
     setError(null);
     try {
       await upload(admin ? '/materials' : '/proposals', subject, topic, file, key.current, setProgress);
-      onDone();
+      if (form.current) onDone();
     } catch (failure) {
       setError(failure instanceof ApiError ? failure : { message: errorMessage(failure, 'Не удалось отправить. Проверь интернет и попробуй ещё раз.') });
     } finally {
@@ -377,39 +534,53 @@ function FileForm({ subjects, preset = '', maxBytes, onDone, admin = false, retr
     return error?.field === field && <span id={`${field}-error`} className="field-error" role="alert">{error.message}</span>;
   }
 
-  if (!subjects.length) return <Retry action={retry} text="Не удалось загрузить предметы." />;
-  return <form className="panel form" onSubmit={send} noValidate>
+  if (!subjects.length) return loading ? <Loading text="Загружаем предметы…" /> : <Retry action={retry} text="Не удалось загрузить предметы." />;
+  return <form ref={form} className="panel form" onSubmit={send} noValidate>
     <fieldset disabled={busy}>
-      <label htmlFor="subject">Предмет</label>
-      <select id="subject" value={subject} aria-invalid={error?.field === 'subject'} aria-describedby={error?.field === 'subject' ? 'subject-error' : undefined}
-        onChange={(event) => { setSubject(event.target.value); setChoice(''); setTitle(''); changed(); }}>
-        <option value="">Выбери предмет</option>
-        {subjects.map((entry) => <option key={entry.id} value={entry.id}>{entry.title}</option>)}
-      </select>
-      {fieldError('subject')}
-      <label htmlFor="topic">Тема</label>
-      <select id="topic" value={choice} disabled={!subject} aria-invalid={error?.field === 'topic'}
-        aria-describedby={error?.field === 'topic' ? 'topic-error' : undefined} onChange={(event) => { setChoice(event.target.value); changed(); }}>
-        <option value="">Выбери тему</option>
-        {topics.map((item) => <option key={item} value={`topic:${item}`}>{item}</option>)}
-        <option value="__new">Указать новую тему</option>
-      </select>
-      {choice === '__new' && <input type="text" maxLength={200} aria-label="Название темы" placeholder="Название темы" value={title}
-        onChange={(event) => { setTitle(event.target.value); changed(); }} />}
-      {fieldError('topic')}
-      <label htmlFor="attachment">Файл</label>
-      <span className="meta" id="file-types">PDF, PPTX, DOCX или TXT · до 150 МБ</span>
-      <input id="attachment" ref={input} className="visually-hidden" tabIndex={-1} aria-describedby={error?.field === 'file' ? 'file-types file-error' : 'file-types'}
-        type="file" accept=".pdf,.pptx,.docx,.txt" onChange={(event) => { setFile(event.target.files?.[0] ?? null); changed(); }} />
-      {file && <div className="picked-file"><strong>{file.name}</strong><span className="meta">{sizeLabel(file.size)}</span></div>}
-      <div className="actions">
-        <button type="button" className="button secondary" onClick={() => input.current?.click()}>{file ? 'Заменить файл' : 'Выбрать файл'}</button>
-        {file && <button type="button" className="quiet" onClick={() => { if (input.current) input.current.value = ''; setFile(null); changed(); }}>Убрать файл</button>}
+      <div className="form-group">
+        <label htmlFor="subject">Предмет</label>
+        <select id="subject" required value={subject} aria-invalid={error?.field === 'subject'} aria-describedby={error?.field === 'subject' ? 'subject-error' : undefined}
+          onChange={(event) => { setSubject(event.target.value); setChoice(''); setTitle(''); changed(); }}>
+          <option value="">Выбери предмет</option>
+          {subjects.map((entry) => <option key={entry.id} value={entry.id}>{entry.title}</option>)}
+        </select>
+        {fieldError('subject')}
       </div>
-      {fieldError('file')}
-      {error && !error.field && <span className="field-error" role="alert">{error.message}</span>}
+      <div className="form-group">
+        <label htmlFor="topic">Тема</label>
+        <select id="topic" required value={choice} disabled={!subject} aria-invalid={error?.field === 'topic' && choice !== '__new'}
+          aria-describedby={error?.field === 'topic' && choice !== '__new' ? 'topic-error' : undefined} onChange={(event) => { setChoice(event.target.value); changed(); }}>
+          <option value="">{subject ? 'Выбери тему' : 'Сначала выбери предмет'}</option>
+          {topics.map((item) => <option key={item} value={`topic:${item}`}>{item}</option>)}
+          <option value="__new">Указать новую тему</option>
+        </select>
+        {choice === '__new' && <>
+          <label htmlFor="topic-name" className="mt-1">Название темы</label>
+          <input id="topic-name" type="text" required maxLength={200} placeholder="Например, Лекция 3" value={title}
+            aria-invalid={error?.field === 'topic'} aria-describedby={error?.field === 'topic' ? 'topic-error' : undefined}
+            onChange={(event) => { setTitle(event.target.value); changed(); }} />
+        </>}
+        {fieldError('topic')}
+      </div>
+      <div className="form-group">
+        <label htmlFor="attachment">Файл</label>
+        <div className="file-picker" data-invalid={error?.field === 'file'}>
+          <span className="meta" id="file-types">PDF, PPTX, DOCX или TXT · до {sizeLabel(maxBytes)}</span>
+          <input id="attachment" ref={input} hidden type="file" accept=".pdf,.pptx,.docx,.txt"
+            onChange={(event) => { setFile(event.target.files?.[0] ?? null); changed(); }} />
+          {file && <div className="picked-file" id="picked-file"><Icon name="file" /><strong>{file.name}</strong><span className="meta">{sizeLabel(file.size)}</span></div>}
+          <div className="actions">
+            <button type="button" id="choose-file" className="button secondary"
+              aria-describedby={['file-types', file && 'picked-file', error?.field === 'file' && 'file-error'].filter(Boolean).join(' ')}
+              onClick={() => input.current?.click()}><Icon name="plus" />{file ? 'Заменить файл' : 'Выбрать файл'}</button>
+            {file && <button type="button" className="quiet" onClick={() => { if (input.current) input.current.value = ''; setFile(null); changed(); }}>Убрать файл</button>}
+          </div>
+          {fieldError('file')}
+        </div>
+      </div>
+      {error && !error.field && <p className="field-error" role="alert">{error.message}</p>}
       <button type="submit" className="button primary submit">
-        {busy ? 'Отправляем…' : error && !error.field ? 'Повторить' : admin ? 'Опубликовать' : 'Отправить на проверку'}
+        <Icon name="upload" />{busy ? 'Отправляем…' : error && !error.field ? 'Повторить отправку' : admin ? 'Опубликовать' : 'Отправить на проверку'}
       </button>
     </fieldset>
     {busy && <div className="upload-status" role="status">
@@ -428,21 +599,25 @@ function AdminMaterials({ navigate }: { navigate: Navigate }) {
   }, []);
   useEffect(load, [load]);
 
-  if (state.status === 'loading') return <p role="status">Загрузка…</p>;
+  if (state.status === 'loading') return <Loading text="Загружаем список материалов…" />;
   if (state.status === 'failed') return <Retry action={load} text={state.error} />;
   if (!state.data.length) return <p className="muted">Здесь пока нет материалов.</p>;
   return <div className="card-list">{state.data.map((file) =>
-    <Row key={file.id} title={file.topic} detail={`${file.filename} · ${file.published ? 'Опубликован' : 'Не опубликован'}`}
+    <Row key={file.id} icon="file" title={file.topic} detail={`${file.filename} · ${file.format} · ${sizeLabel(file.size)}`} published={file.published}
       action={() => navigate({ name: 'proposal', id: file.id })} />
   )}</div>;
 }
 
 type PublicationDetails = { file: FileCard; sender: string };
 
+function PublicationStatus({ published }: { published: boolean }) {
+  return <span className="publication-status" data-published={published}>{published ? 'Опубликован' : 'Скрыт'}</span>;
+}
+
 function Publication({ id, onChange }: { id: string; onChange: () => void }) {
   const [state, setState] = useState<LoadState<PublicationDetails>>({ status: 'loading' });
   const [busy, setBusy] = useState(false);
-  const [notice, setNotice] = useState('');
+  const [notice, setNotice] = useState<{ text: string; error?: boolean } | null>(null);
   const load = useCallback(() => {
     setState({ status: 'loading' });
     json<PublicationDetails>(`/admin/materials/${id}`).then((data) => setState({ status: 'ready', data }))
@@ -450,35 +625,37 @@ function Publication({ id, onChange }: { id: string; onChange: () => void }) {
   }, [id]);
   useEffect(load, [load]);
   async function toggle() {
-    if (state.status !== 'ready') return;
+    if (state.status !== 'ready' || busy) return;
     setBusy(true);
-    setNotice('');
+    setNotice(null);
     try {
       const file = await json<FileCard>(`/admin/materials/${id}`, {
         method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ published: !state.data.file.published }),
       });
       setState({ status: 'ready', data: { ...state.data, file } });
-      setNotice(file.published ? 'Материал опубликован' : 'Материал снят с публикации');
+      setNotice({ text: file.published ? 'Материал опубликован' : 'Материал скрыт' });
       onChange();
     } catch {
-      setNotice('Не удалось сохранить изменения. Повтори попытку.');
+      setNotice({ text: 'Не удалось сохранить изменения. Повтори попытку.', error: true });
     } finally {
       setBusy(false);
     }
   }
-  if (state.status === 'loading') return <p role="status">Загрузка…</p>;
+  if (state.status === 'loading') return <Loading text="Загружаем материал…" />;
   if (state.status === 'failed') return <Retry action={load} text={state.error} />;
   const { file, sender } = state.data;
   return <>
-    <Heading title={file.topic} subtitle={file.subject} />
+    <Heading title={file.topic} context={file.subject} />
     <section className="panel file-card">
-      <strong>{file.filename}</strong>
-      <p className="meta">{file.format} · {sizeLabel(file.size)} · {sender}</p>
+      <FileSummary file={file} />
+      <div className="flex flex-wrap items-center gap-2">
+        <PublicationStatus published={file.published} /><span className="meta">Автор: {sender}</span>
+      </div>
       <div className="actions">
         <Download file={file} admin />
-        <button className="button primary" disabled={busy} onClick={toggle}>{file.published ? 'Снять с публикации' : 'Опубликовать'}</button>
+        <button className="button primary" disabled={busy} onClick={toggle}>{busy ? 'Сохраняем…' : file.published ? 'Скрыть материал' : 'Опубликовать'}</button>
       </div>
-      {notice && <p role="status">{notice}</p>}
+      {notice && <p className={notice.error ? 'field-error' : 'meta'} role={notice.error ? 'alert' : 'status'}>{notice.text}</p>}
     </section>
   </>;
 }
@@ -502,7 +679,15 @@ function GuideLinks({ links }: { links: GuideLink[] }) {
 }
 
 function sizeLabel(size: number) {
+  if (size < 1000) return `${size} Б`;
   const unit = size >= 1_000_000 ? 'МБ' : 'КБ';
   const amount = new Intl.NumberFormat('ru', { maximumFractionDigits: 1 }).format(size / (unit === 'МБ' ? 1_000_000 : 1000));
   return `${amount} ${unit}`;
+}
+
+const filePlural = new Intl.PluralRules('ru');
+
+function fileCount(count: number) {
+  const form = filePlural.select(count);
+  return `${count} ${form === 'one' ? 'файл' : form === 'few' ? 'файла' : 'файлов'}`;
 }
