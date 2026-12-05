@@ -5,7 +5,9 @@ RUN npm install --global pnpm@10.34.5
 COPY web/package.json web/pnpm-lock.yaml ./
 RUN pnpm install --frozen-lockfile
 COPY web/ ./
-RUN pnpm build
+RUN pnpm build \
+    && grep -Fq '.search-box' out/_next/static/chunks/*.css \
+    && ! grep -Eq '@(apply|theme|custom-variant|variant)[[:space:]]' out/_next/static/chunks/*.css
 
 FROM rust:1.99.0-bookworm AS backend
 WORKDIR /app
