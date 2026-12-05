@@ -83,7 +83,7 @@ export async function api(path: string, options: RequestInit = {}): Promise<Resp
   const initData = getTelegram()?.initData;
   if (initData) headers.set('Authorization', `tma ${initData}`);
   const response = localPreview
-    ? (await import('./preview')).request(path, options)
+    ? await (await import('./preview')).request(path, options)
     : await fetch(`/api${path}`, { ...options, headers, cache: 'no-store' });
   if (!response.ok) {
     const error: unknown = await response.json().catch(() => undefined);
@@ -109,8 +109,9 @@ export async function upload(path: UploadPath, subject: string, topic: string, f
     xhr.setRequestHeader('Idempotency-Key', key);
     xhr.setRequestHeader('Content-Type', 'application/octet-stream');
     xhr.upload.onprogress = (event) => {
-      if (event.lengthComputable) onProgress(Math.round(event.loaded / event.total * 100));
+      if (event.lengthComputable && event.total > 0) onProgress(Math.floor(event.loaded / event.total * 100));
     };
+    xhr.upload.onload = () => onProgress(100);
     xhr.onload = () => {
       if (xhr.status >= 200 && xhr.status < 300) {
         resolve();

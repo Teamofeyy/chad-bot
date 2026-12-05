@@ -36,6 +36,7 @@ pub struct Material {
     pub object_key: String,
     pub proposal: bool,
     pub published: bool,
+    pub ever_published: Option<bool>,
     pub telegram_message_id: Option<i64>,
 }
 
@@ -49,6 +50,7 @@ pub struct FileCard<'a> {
     format: &'a str,
     size: u64,
     published: bool,
+    ever_published: Option<bool>,
 }
 
 impl Material {
@@ -62,6 +64,7 @@ impl Material {
             format: &self.format,
             size: self.size,
             published: self.published,
+            ever_published: self.ever_published,
         }
     }
 }
@@ -90,7 +93,8 @@ impl Db {
         self.run(|db| {
             db.command(include_str!("../migrations/001_catalog.sql"))?;
             db.command(include_str!("../migrations/002_docx.sql"))?;
-            db.command(include_str!("../migrations/003_admins.sql"))
+            db.command(include_str!("../migrations/003_admins.sql"))?;
+            db.command(include_str!("../migrations/004_publication_history.sql"))
         })
         .await
     }
@@ -168,8 +172,8 @@ impl Db {
             let published = if material.published { "true" } else { "false" };
             db.transaction(|| {
                 let inserted: Option<bool> = db.one("INSERT INTO materials
-                    (id, owner_id, sender_name, sender_username, subject_id, topic_title, filename, format, size, sha256, object_key, proposal, published)
-                    VALUES ($1::uuid, $2::bigint, $3, nullif($4, ''), $5, $6, $7, $8, $9::bigint, $10, $11, $12::boolean, $13::boolean)
+                    (id, owner_id, sender_name, sender_username, subject_id, topic_title, filename, format, size, sha256, object_key, proposal, published, ever_published)
+                    VALUES ($1::uuid, $2::bigint, $3, nullif($4, ''), $5, $6, $7, $8, $9::bigint, $10, $11, $12::boolean, $13::boolean, $13::boolean)
                     ON CONFLICT (id) DO NOTHING RETURNING to_jsonb(true)", &[
                     &id, &owner, &material.sender_name, material.sender_username.as_deref().unwrap_or(""),
                     &material.subject_id, &material.topic_title, &material.filename, &material.format,
@@ -189,7 +193,9 @@ impl Db {
                 let id = id.to_string();
                 let flag = if published { "true" } else { "false" };
                 let changed: Option<bool> = db.one(
-                    "UPDATE materials SET published = $2::boolean WHERE id = $1::uuid
+                    "UPDATE materials SET published = $2::boolean,
+                    ever_published = CASE WHEN $2::boolean THEN true ELSE ever_published END
+                    WHERE id = $1::uuid
                 RETURNING to_jsonb(true)",
                     &[&id, flag],
                 )?;

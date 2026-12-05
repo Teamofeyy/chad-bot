@@ -109,14 +109,20 @@ async fn check_admin_roles(api: &Router, owner: &str, delegate: &str, file: Uuid
         response_json(request(api, members, Body::empty()).await).await,
         json!({"owner": "42", "members": ["101"]})
     );
-    assert_eq!(
-        set_publication(api, file, delegate, true).await["published"],
-        true
-    );
-    assert_eq!(
-        set_publication(api, file, delegate, false).await["published"],
-        false
-    );
+    let published = set_publication(api, file, delegate, true).await;
+    assert_eq!(published["published"], true);
+    assert_eq!(published["ever_published"], true);
+    let hidden = set_publication(api, file, delegate, false).await;
+    assert_eq!(hidden["published"], false);
+    assert_eq!(hidden["ever_published"], true);
+
+    let admin_text = || {
+        Request::get(format!("/api/materials/{file}/text?admin=true"))
+            .header(header::AUTHORIZATION, delegate)
+    };
+    let text = request(api, admin_text(), Body::empty()).await;
+    assert_eq!(text.status(), StatusCode::OK);
+    assert_eq!(to_bytes(text.into_body(), 1000).await.unwrap(), TEXT);
 
     let link = Request::put(format!("/api/materials/{file}/link?admin=true"))
         .header(header::AUTHORIZATION, delegate);
@@ -144,6 +150,10 @@ async fn check_admin_roles(api: &Router, owner: &str, delegate: &str, file: Uuid
     assert_eq!(
         request(api, download(), Body::empty()).await.status(),
         StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        request(api, admin_text(), Body::empty()).await.status(),
+        StatusCode::FORBIDDEN
     );
 }
 
@@ -243,6 +253,7 @@ async fn proposal_delivery_publication_and_download() {
             response_json(proposal(&api, id, &student, filename, Body::from(TEXT)).await).await;
         assert_eq!(data["id"], id.to_string());
         assert_eq!(data["published"], false);
+        assert_eq!(data["ever_published"], false);
     }
     {
         let calls = calls.lock().unwrap();
@@ -271,6 +282,7 @@ async fn proposal_delivery_publication_and_download() {
         let data = set_publication(&api, id, &admin, true).await;
         assert_eq!(data["id"], id.to_string());
         assert_eq!(data["published"], true);
+        assert_eq!(data["ever_published"], true);
     }
     let catalog = response_json(
         request(
@@ -363,6 +375,7 @@ async fn proposal_delivery_publication_and_download() {
     )
     .await;
     assert_eq!(uploaded["published"], true);
+    assert_eq!(uploaded["ever_published"], true);
     assert_eq!(uploaded["format"], "DOCX");
     let link = response_json(
         request(
@@ -410,13 +423,9 @@ async fn proposal_delivery_publication_and_download() {
     )
     .await;
     for hidden in [id, direct].map(|id| id.to_string()) {
-        assert!(
-            admin_list
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|item| { item["id"] == hidden && item["published"] == false })
-        );
+        assert!(admin_list.as_array().unwrap().iter().any(|item| {
+            item["id"] == hidden && item["published"] == false && item["ever_published"] == true
+        }));
         assert!(
             !student_list
                 .as_array()

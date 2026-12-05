@@ -15,7 +15,7 @@ const isOwner = options.get('admin') === '1';
 const isAdmin = isOwner || options.get('admin') === 'member';
 const adminMembers = new Set(['1001']);
 let failUpload = options.get('failUpload') === '1';
-const entries = new Map<string, { card: FileCard; file: File }>();
+const entries = new Map<string, { card: FileCard; source: File | string }>();
 const fixtures: [id: string, subject: string, topicIndex: number, filename: string, text: string, published: boolean][] = [
   ['demo-linguistics', 'linguistics', 0, 'Языкознание.txt', 'Языкознание как наука\n\nЯзыкознание изучает устройство языка, его развитие и употребление. Вводная лекция знакомит с тем, какие вопросы задают лингвисты.\n\nДля обсуждения на занятии\n\nЧем язык отличается от отдельного высказывания? Какие данные помогают сравнивать языки?', true],
   ['demo-notes', 'linguistics', 0, 'Языкознание как наука — конспект вводной лекции и вопросы для самостоятельной подготовки.txt', 'Вопросы для подготовки\n\nКак различаются описательный и исторический подходы к языку? Что можно узнать из сравнения речевых примеров?', true],
@@ -27,24 +27,38 @@ for (const [id, subject, topicIndex, filename, text, published] of fixtures) {
   const topic = subjects.find((entry) => entry.id === subject)?.topics[topicIndex];
   if (!topic) throw new Error('Не найдена тема демонстрационного материала.');
   const file = new File([text], filename, { type: 'text/plain; charset=utf-8' });
-  save(id, subject, topic, file, published);
+  save({ ...fileCard(id, subject, topic, file, published), ever_published: published ? true : null }, file);
 }
 
-function save(id: string, subjectId: string, topic: string, file: File, published: boolean) {
+function fileCard(id: string, subjectId: string, topic: string, file: Pick<File, 'name' | 'size'>, published: boolean): FileCard {
   const subject = subjects.find((entry) => entry.id === subjectId);
   if (!subject) throw new Error('Выбери предмет.');
   const format = file.name.split('.').at(-1)?.toUpperCase();
   if (format !== 'PDF' && format !== 'PPTX' && format !== 'DOCX' && format !== 'TXT') {
     throw new Error('Поддерживаются PDF, PPTX, DOCX и TXT.');
   }
-  const card: FileCard = {
+  return {
     id, subject_id: subjectId, subject: subject.title, topic, filename: file.name,
-    format, size: file.size, published,
+    format, size: file.size, published, ever_published: published,
   };
-  entries.set(id, { card, file });
-  if (published && !subject.topics.includes(topic)) subject.topics.push(topic);
+}
+
+function save(card: FileCard, source: File | string) {
+  entries.set(card.id, { card, source });
+  const subject = subjects.find(({ id }) => id === card.subject_id);
+  if (card.published && subject && !subject.topics.includes(card.topic)) subject.topics.push(card.topic);
   return card;
 }
+
+save({
+  ...fileCard('demo-pdf', 'ancient', 'Лекция 1. Язык и мир древнего земледельца',
+    { name: 'Лекция 1 — Язык и мир древнего земледельца.pdf', size: 24_326 }, true),
+  preview: true,
+}, '/demo/lecture.pdf');
+save({
+  ...fileCard('demo-docx', 'ancient', 'Морфология глагола', { name: 'Задания — морфология глагола.docx', size: 1_129 }, true),
+  preview: true,
+}, '/demo/exercises.docx');
 
 export async function upload(path: UploadPath, subject: string, topic: string, file: File, key: string, onProgress: (progress: number) => void) {
   if (path === '/materials' && !isAdmin) throw new Error('Доступ только для администратора.');
@@ -52,14 +66,16 @@ export async function upload(path: UploadPath, subject: string, topic: string, f
   onProgress(60);
   await new Promise((resolve) => setTimeout(resolve, 500));
   onProgress(100);
+  await new Promise((resolve) => setTimeout(resolve, 850));
+  const card = entries.get(key)?.card ?? save(fileCard(key, subject, topic, file, path === '/materials'), file);
   if (path === '/proposals' && failUpload) {
     failUpload = false;
     throw new Error('Не удалось отправить. Попробуй ещё раз.');
   }
-  return save(key, subject, topic, file, path === '/materials');
+  return card;
 }
 
-export function request(path: string, requestOptions: RequestInit) {
+export async function request(path: string, requestOptions: RequestInit) {
   const route = new URL(path, location.origin);
   switch (route.pathname) {
     case '/config': return Response.json({ maxUploadBytes: 150_000_000 });
@@ -87,13 +103,27 @@ export function request(path: string, requestOptions: RequestInit) {
     if (requestOptions.method === 'PUT') {
       const { published } = JSON.parse(typeof requestOptions.body === 'string' ? requestOptions.body : '{}');
       if (typeof published !== 'boolean') return Response.json({ message: 'Не удалось сохранить изменения.' }, { status: 400 });
-      return Response.json(save(entry.card.id, entry.card.subject_id, entry.card.topic, entry.file, published));
+      const card = { ...entry.card, published, ever_published: published ? true : entry.card.ever_published };
+      return Response.json(save(card, entry.source));
     }
     return Response.json({ file: entry.card, sender: 'Локальный просмотр' });
   }
-  if (area === 'materials' && entry && (entry.card.published || (isAdmin && route.searchParams.has('admin')))) {
-    if (action === 'text' && entry.card.format === 'TXT') return new Response(entry.file);
-    if (action === 'link') return Response.json({ url: URL.createObjectURL(entry.file), filename: entry.card.filename });
+  const privileged = route.searchParams.get('admin') === 'true';
+  if (area === 'materials' && privileged && !isAdmin) {
+    return Response.json({ message: 'Доступ только для администратора.' }, { status: 403 });
+  }
+  if (area === 'materials' && entry && (entry.card.published || privileged)) {
+    if (action === 'text' && entry.card.format === 'TXT' && typeof entry.source !== 'string') return new Response(entry.source);
+    if (action === 'link') {
+      const url = typeof entry.source === 'string' ? entry.source : URL.createObjectURL(entry.source);
+      return Response.json({ url, filename: entry.card.filename });
+    }
+    if (action === 'preview' && entry.card.preview) {
+      const page = route.searchParams.get('page');
+      const fragment = id === 'demo-pdf' && (page === '1' || page === '2') ? `/demo/lecture-${page}.png`
+        : id === 'demo-docx' && page === null ? '/demo/exercises.txt' : null;
+      if (fragment) return fetch(fragment, { signal: requestOptions.signal });
+    }
   }
   return Response.json({ message: 'Материал сейчас недоступен.' }, { status: 404 });
 }

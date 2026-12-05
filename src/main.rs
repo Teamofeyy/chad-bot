@@ -178,6 +178,7 @@ fn routes(app: AppState) -> Router {
     Router::new()
         .route("/", get(index))
         .route("/_next/static/{*asset}", get(asset))
+        .route("/assets/{name}", get(public_asset))
         .route("/health", get(|| async { "ok" }))
         .route("/api/config", get(config))
         .route("/api/me", get(me))
@@ -207,12 +208,7 @@ async fn index(State(app): State<AppState>) -> Result<Response> {
 }
 
 async fn asset(State(app): State<AppState>, Path(name): Path<String>) -> Result<Response> {
-    if name.split('/').any(|part| {
-        matches!(part, "" | "." | "..")
-            || !part.bytes().all(|byte| {
-                byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~')
-            })
-    }) {
+    if !name.split('/').all(asset_component) {
         return Err(Error::missing());
     }
     let content_type = match name.rsplit_once('.') {
@@ -226,6 +222,27 @@ async fn asset(State(app): State<AppState>, Path(name): Path<String>) -> Result<
         "public, max-age=31536000, immutable",
     )
     .await
+}
+
+fn asset_component(name: &str) -> bool {
+    !matches!(name, "" | "." | "..")
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~'))
+}
+
+async fn public_asset(State(app): State<AppState>, Path(name): Path<String>) -> Result<Response> {
+    if !asset_component(&name) {
+        return Err(Error::missing());
+    }
+    let content_type = match name.rsplit_once('.') {
+        Some((_, "png")) => "image/png",
+        Some((_, "svg")) => "image/svg+xml",
+        Some((_, "woff2")) => "font/woff2",
+        Some((_, "txt")) => "text/plain; charset=utf-8",
+        _ => return Err(Error::missing()),
+    };
+    static_file(app.web.join("assets").join(name), content_type, "no-cache").await
 }
 
 async fn static_file(
@@ -395,6 +412,7 @@ async fn store_upload(
                     object_key: key,
                     proposal,
                     published: !proposal,
+                    ever_published: Some(!proposal),
                     telegram_message_id: None,
                 })
                 .await?
@@ -565,10 +583,15 @@ async fn download(
 async fn read_text(
     State(app): State<AppState>,
     Path(id): Path<Uuid>,
+    Query(query): Query<LinkRequest>,
     headers: HeaderMap,
 ) -> Result<Response> {
-    app.auth.user(&headers)?;
-    let material = find_visible(&app, id, false).await?;
+    if query.admin {
+        app.admin(&headers).await?;
+    } else {
+        app.auth.user(&headers)?;
+    }
+    let material = find_visible(&app, id, query.admin).await?;
     if material.format != "TXT" {
         return Err(Error::missing());
     }
@@ -667,10 +690,19 @@ mod tests {
         let web = tempfile::tempdir().unwrap();
         let chunks = web.path().join("_next/static/chunks");
         std::fs::create_dir_all(&chunks).unwrap();
+        let assets = web.path().join("assets");
+        std::fs::create_dir(&assets).unwrap();
         let html = "<script src='/_next/static/chunks/app-abc.js'></script>";
         let js = "console.log('Next App');";
         std::fs::write(web.path().join("index.html"), html).unwrap();
         std::fs::write(chunks.join("app-abc.js"), js).unwrap();
+        for (name, body) in [
+            ("dstu-emblem.png", "emblem"),
+            ("books-regular.svg", "<svg/>"),
+            ("golos-text-cyrillic.woff2", "font"),
+        ] {
+            std::fs::write(assets.join(name), body).unwrap();
+        }
         let app = test_routes(web.path().into());
 
         for (path, media_type, contents) in [
@@ -680,6 +712,9 @@ mod tests {
                 "text/javascript; charset=utf-8",
                 js,
             ),
+            ("/assets/dstu-emblem.png", "image/png", "emblem"),
+            ("/assets/books-regular.svg", "image/svg+xml", "<svg/>"),
+            ("/assets/golos-text-cyrillic.woff2", "font/woff2", "font"),
         ] {
             let request = Request::get(path).body(Body::empty()).unwrap();
             let response = app.clone().oneshot(request).await.unwrap();
@@ -690,6 +725,13 @@ mod tests {
                 contents
             );
         }
+        let invalid = Request::get("/assets/..%2Findex.html")
+            .body(Body::empty())
+            .unwrap();
+        assert_eq!(
+            app.oneshot(invalid).await.unwrap().status(),
+            StatusCode::NOT_FOUND
+        );
     }
 
     #[tokio::test]

@@ -114,6 +114,7 @@ async fn import_file(
         object_key,
         proposal: false,
         published: true,
+        ever_published: Some(true),
         telegram_message_id: None,
     })
     .await?;

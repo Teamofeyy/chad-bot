@@ -129,7 +129,7 @@ impl Bot {
 
     pub async fn poll(self) {
         let menu = self.call::<bool>("setChatMenuButton", json!({"menu_button": {
-            "type": "web_app", "text": "Открыть приложение", "web_app": { "url": self.app.as_str() }
+            "type": "web_app", "text": "Открыть материалы", "web_app": { "url": self.app.as_str() }
         }})).await;
         if let Err(error) = menu {
             eprintln!("Telegram menu: {error}");
@@ -169,13 +169,13 @@ impl Bot {
             .and_then(|text| text.split_whitespace().next())
             .map(|command| command.split('@').next().unwrap_or_default());
         let text = match command {
-            Some("/start") => "Привет! Здесь материалы первого курса кафедры «Мировые языки и культуры» ДГТУ и подсказки по учёбе и кампусу.".to_owned(),
+            Some("/start") => "Привет! Это материалы для первого курса кафедры «Мировые языки и культуры» ДГТУ. Нажми «Открыть материалы» и введи название предмета, темы или файла. Во вкладке «Новичкам» есть ссылки на расписание, карту кампуса и контакты. Своим конспектом можно поделиться во вкладке «Предложить».".to_owned(),
             Some("/help") => "В приложении можно найти предмет, открыть справочник первокурсника или предложить материал. Команда /id покажет твой Telegram ID.".to_owned(),
             Some("/id") => format!("Твой Telegram ID: {}", message.chat.id),
             _ => return,
         };
         if let Err(error) = self.call::<Delivered>("sendMessage", json!({
-            "chat_id": message.chat.id, "text": text, "reply_markup": app_button("Открыть приложение", &self.app),
+            "chat_id": message.chat.id, "text": text, "reply_markup": app_button("Открыть материалы", &self.app),
         })).await {
             eprintln!("Telegram reply: {error}");
         }

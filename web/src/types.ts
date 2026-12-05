@@ -15,6 +15,8 @@ export interface FileCard {
   format: FileFormat;
   size: number;
   published: boolean;
+  ever_published: boolean | null;
+  preview?: boolean;
 }
 
 export interface AppConfig {
@@ -40,6 +42,7 @@ export interface GuideCard {
   heading?: string;
   subtitle: string;
   text: string;
+  primary?: GuideLink;
   links?: GuideLink[];
   details?: { title: string; text: string; links: GuideLink[] }[];
 }
