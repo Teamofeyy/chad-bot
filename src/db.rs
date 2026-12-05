@@ -87,8 +87,11 @@ impl Db {
     }
 
     pub async fn migrate(&self) -> Result<()> {
-        self.run(|db| db.command(include_str!("../migrations/001_catalog.sql")))
-            .await
+        self.run(|db| {
+            db.command(include_str!("../migrations/001_catalog.sql"))?;
+            db.command(include_str!("../migrations/002_docx.sql"))
+        })
+        .await
     }
 
     pub async fn subjects(&self) -> Result<Vec<Subject>> {

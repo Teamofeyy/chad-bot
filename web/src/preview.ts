@@ -25,8 +25,8 @@ function save(id: string, subjectId: string, topic: string, file: File, publishe
   const subject = subjects.find((entry) => entry.id === subjectId);
   if (!subject) throw new Error('Выбери предмет.');
   const format = file.name.split('.').at(-1)?.toUpperCase();
-  if (format !== 'PDF' && format !== 'PPTX' && format !== 'TXT') {
-    throw new Error('Поддерживаются PDF, PPTX и TXT.');
+  if (format !== 'PDF' && format !== 'PPTX' && format !== 'DOCX' && format !== 'TXT') {
+    throw new Error('Поддерживаются PDF, PPTX, DOCX и TXT.');
   }
   const card: FileCard = {
     id, subject_id: subjectId, subject: subject.title, topic, filename: file.name,

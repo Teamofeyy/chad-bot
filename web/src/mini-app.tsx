@@ -299,7 +299,7 @@ function Download({ file, admin = false }: { file: FileCard; admin?: boolean }) 
   const [waiting, setWaiting] = useState(false);
   const [fallback, setFallback] = useState('');
   const [error, setError] = useState('');
-  const label = { PDF: 'Скачать PDF', PPTX: 'Скачать презентацию', TXT: 'Скачать TXT' }[file.format];
+  const label = { PDF: 'Скачать PDF', PPTX: 'Скачать презентацию', DOCX: 'Скачать DOCX', TXT: 'Скачать TXT' }[file.format];
   async function prepare() {
     setWaiting(true);
     setError('');
@@ -358,7 +358,7 @@ function FileForm({ subjects, preset = '', maxBytes, onDone, admin = false, retr
     if (!subject) return setError({ field: 'subject', message: 'Выбери предмет.' });
     if (!topic) return setError({ field: 'topic', message: 'Выбери или укажи тему.' });
     if (!file) return setError({ field: 'file', message: 'Прикрепи файл.' });
-    if (!/\.(pdf|pptx|txt)$/i.test(file.name)) return setError({ field: 'file', message: 'Поддерживаются PDF, PPTX и TXT.' });
+    if (!/\.(pdf|pptx|docx|txt)$/i.test(file.name)) return setError({ field: 'file', message: 'Поддерживаются PDF, PPTX, DOCX и TXT.' });
     if (file.size > maxBytes) return setError({ field: 'file', message: 'Файл больше 150 МБ. Выбери файл меньшего размера.' });
     key.current ||= crypto.randomUUID();
     setProgress(0);
@@ -398,9 +398,9 @@ function FileForm({ subjects, preset = '', maxBytes, onDone, admin = false, retr
         onChange={(event) => { setTitle(event.target.value); changed(); }} />}
       {fieldError('topic')}
       <label htmlFor="attachment">Файл</label>
-      <span className="meta" id="file-types">PDF, PPTX или TXT · до 150 МБ</span>
+      <span className="meta" id="file-types">PDF, PPTX, DOCX или TXT · до 150 МБ</span>
       <input id="attachment" ref={input} className="visually-hidden" tabIndex={-1} aria-describedby={error?.field === 'file' ? 'file-types file-error' : 'file-types'}
-        type="file" accept=".pdf,.pptx,.txt" onChange={(event) => { setFile(event.target.files?.[0] ?? null); changed(); }} />
+        type="file" accept=".pdf,.pptx,.docx,.txt" onChange={(event) => { setFile(event.target.files?.[0] ?? null); changed(); }} />
       {file && <div className="picked-file"><strong>{file.name}</strong><span className="meta">{sizeLabel(file.size)}</span></div>}
       <div className="actions">
         <button type="button" className="button secondary" onClick={() => input.current?.click()}>{file ? 'Заменить файл' : 'Выбрать файл'}</button>

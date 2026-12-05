@@ -1,4 +1,4 @@
-use std::sync::Mutex;
+use std::{io::Write, sync::Mutex};
 
 use axum::{
     body::{Bytes, to_bytes},
@@ -210,20 +210,69 @@ async fn proposal_delivery_publication_and_download() {
         StatusCode::NOT_FOUND
     );
 
+    let mut package = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    for part in ["[Content_Types].xml", "_rels/.rels", "word/document.xml"] {
+        package
+            .start_file(part, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        package.write_all(b"<fixture/>").unwrap();
+    }
+    let docx = Bytes::from(package.finish().unwrap().into_inner());
+    assert_eq!(
+        proposal(
+            &api,
+            Uuid::new_v4(),
+            &student,
+            "wrong.pptx",
+            Body::from(docx.clone())
+        )
+        .await
+        .status(),
+        StatusCode::UNSUPPORTED_MEDIA_TYPE
+    );
+
     let direct = Uuid::new_v4();
     let uploaded = response_json(
         request(
             &api,
             Request::post("/api/materials?subject=teamwork&topic=Admin+topic")
                 .header(header::AUTHORIZATION, &admin)
-                .header("x-file-name", filename)
+                .header("x-file-name", "practice.DOCX")
                 .header("idempotency-key", direct.to_string()),
-            Body::from(TEXT),
+            Body::from(docx.clone()),
         )
         .await,
     )
     .await;
     assert_eq!(uploaded["published"], true);
+    assert_eq!(uploaded["format"], "DOCX");
+    let link = response_json(
+        request(
+            &api,
+            Request::put(format!("/api/materials/{direct}/link"))
+                .header(header::AUTHORIZATION, &student),
+            Body::empty(),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(link["filename"], "practice.DOCX");
+    let download = Url::parse(link["url"].as_str().unwrap()).unwrap();
+    let response = request(
+        &api,
+        Request::get(&download[url::Position::BeforePath..]),
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response.headers()[header::CONTENT_TYPE],
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+    );
+    assert_eq!(
+        to_bytes(response.into_body(), docx.len()).await.unwrap(),
+        docx
+    );
     set_publication(&api, direct, &admin, false).await;
     let admin_list = request(
         &api,

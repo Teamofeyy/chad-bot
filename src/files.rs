@@ -35,7 +35,7 @@ fn file_error(status: StatusCode, message: &'static str) -> Error {
 fn bad_format() -> Error {
     file_error(
         StatusCode::UNSUPPORTED_MEDIA_TYPE,
-        "Поддерживаются PDF, PPTX и TXT.",
+        "Поддерживаются PDF, PPTX, DOCX и TXT.",
     )
 }
 
@@ -50,6 +50,7 @@ pub fn media_type(format: &str) -> &'static str {
     match format {
         "PDF" => "application/pdf",
         "PPTX" => "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        "DOCX" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
         _ => "text/plain; charset=utf-8",
     }
 }
@@ -73,6 +74,7 @@ pub async fn receive(headers: &HeaderMap, body: Body) -> Result<Upload> {
     let format = match extension.as_deref() {
         Some("pdf") => "PDF",
         Some("pptx") => "PPTX",
+        Some("docx") => "DOCX",
         Some("txt") => "TXT",
         _ => return Err(bad_format()),
     };
@@ -150,9 +152,14 @@ fn validate(path: &Path, format: &str, size: u64) -> Result<()> {
                 return Err(bad_format());
             }
         }
-        "PPTX" => {
+        "PPTX" | "DOCX" => {
             let mut package = zip::ZipArchive::new(file).map_err(|_| bad_format())?;
-            for name in ["[Content_Types].xml", "_rels/.rels", "ppt/presentation.xml"] {
+            let main_part = if format == "DOCX" {
+                "word/document.xml"
+            } else {
+                "ppt/presentation.xml"
+            };
+            for name in ["[Content_Types].xml", "_rels/.rels", main_part] {
                 if package.by_name(name).map_err(|_| bad_format())?.size() == 0 {
                     return Err(bad_format());
                 }

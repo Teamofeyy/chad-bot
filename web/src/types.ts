@@ -4,7 +4,7 @@ export interface Subject {
   topics: string[];
 }
 
-export type FileFormat = 'PDF' | 'PPTX' | 'TXT';
+export type FileFormat = 'PDF' | 'PPTX' | 'DOCX' | 'TXT';
 
 export interface FileCard {
   id: string;
