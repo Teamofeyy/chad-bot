@@ -89,6 +89,49 @@ async fn proposal_delivery_publication_and_download() {
     .unwrap();
     storage.prepare().await.unwrap();
 
+    let fixtures = tempfile::tempdir().unwrap();
+    let manifest = fixtures.path().join("catalog.tsv");
+    let import_topic = Uuid::new_v4().to_string();
+    for (name, body) in [
+        ("first.txt", "Первая лекция"),
+        ("bad.pptx", "Повреждённая презентация"),
+        ("last.txt", "Последняя лекция"),
+    ] {
+        std::fs::write(fixtures.path().join(name), body).unwrap();
+    }
+    std::fs::write(
+        &manifest,
+        format!("ancient\t{import_topic}\tfirst.txt\nancient\t{import_topic}\tbad.pptx\nancient\t{import_topic}\tlast.txt\tЛекция.txt\n"),
+    )
+    .unwrap();
+    for _ in 0..2 {
+        assert_eq!(import::run(&db, &storage, 42, &manifest).await.unwrap(), 1);
+    }
+    let imported: Vec<_> = db
+        .catalog(false)
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|file| file.topic_title == import_topic)
+        .collect();
+    assert_eq!(imported.len(), 2);
+    for (name, text) in [
+        ("first.txt", "Первая лекция"),
+        ("Лекция.txt", "Последняя лекция"),
+    ] {
+        let file = imported.iter().find(|file| file.filename == name).unwrap();
+        assert_eq!(
+            storage
+                .get(&file.object_key, None)
+                .await
+                .unwrap()
+                .text()
+                .await
+                .unwrap(),
+            text
+        );
+    }
+
     let calls = Arc::new(Mutex::new(Vec::new()));
     let mock = Router::new().route(
         "/bot123:example/{method}",

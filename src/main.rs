@@ -3,6 +3,7 @@ mod bot;
 mod db;
 mod error;
 mod files;
+mod import;
 mod storage;
 
 use std::{env, path::PathBuf, sync::Arc, time::Duration};
@@ -98,6 +99,20 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         required("RUSTFS_SECRET_KEY")?,
     )?;
     storage.prepare().await?;
+    let args: Vec<_> = env::args_os().skip(1).collect();
+    match args.as_slice() {
+        [] => {}
+        [command, manifest] if command == "import" => {
+            let failed =
+                import::run(&db, &storage, admin_id, std::path::Path::new(manifest)).await?;
+            return if failed == 0 {
+                Ok(())
+            } else {
+                Err(format!("Не импортировано файлов: {failed}").into())
+            };
+        }
+        _ => return Err("Usage: linguistics-mini-app [import MANIFEST.tsv]".into()),
+    }
     let bot = Bot::new(client, bot_token.clone(), admin_id, base.clone());
     let web = env::var("WEB_DIST").unwrap_or_else(|_| "web/out".into());
     let app = Arc::new(App {
@@ -227,6 +242,10 @@ struct Form {
     topic: String,
 }
 
+fn valid_topic(title: &str) -> bool {
+    !title.is_empty() && title.chars().count() <= 200 && !title.chars().any(char::is_control)
+}
+
 async fn propose(
     State(app): State<AppState>,
     Query(input): Query<Form>,
@@ -268,7 +287,7 @@ async fn store_upload(
         .await?
         .ok_or_else(|| Error::field(StatusCode::BAD_REQUEST, "subject", "Выбери предмет."))?;
     let title = input.topic.trim();
-    if title.is_empty() || title.chars().count() > 200 || title.chars().any(char::is_control) {
+    if !valid_topic(title) {
         return Err(Error::field(
             StatusCode::BAD_REQUEST,
             "topic",
