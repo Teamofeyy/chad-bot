@@ -12,7 +12,7 @@ use axum::{
     body::Body,
     extract::{Path, Query, State},
     http::{HeaderMap, HeaderValue, StatusCode, header},
-    response::Response,
+    response::{IntoResponse, Response},
     routing::{get, post, put},
 };
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
@@ -142,6 +142,7 @@ fn routes(app: AppState) -> Router {
         .route("/api/subjects", get(subjects))
         .route("/api/materials", get(catalog).post(add_material))
         .route("/api/proposals", post(propose))
+        .route("/api/admin/materials", get(admin_catalog))
         .route(
             "/api/admin/materials/{id}",
             get(admin_material).put(set_published),
@@ -214,7 +215,7 @@ async fn subjects(State(app): State<AppState>, headers: HeaderMap) -> Result<Jso
 
 async fn catalog(State(app): State<AppState>, headers: HeaderMap) -> Result<Json<Value>> {
     app.auth.user(&headers)?;
-    let materials = app.db.catalog().await?;
+    let materials = app.db.catalog(false).await?;
     Ok(Json(json!(
         materials.iter().map(Material::card).collect::<Vec<_>>()
     )))
@@ -359,6 +360,20 @@ async fn notify(app: &App, material: Material, upload: Upload) -> Result<Json<Va
             ))
         }
     }
+}
+
+async fn admin_catalog(
+    State(app): State<AppState>,
+    headers: HeaderMap,
+) -> Result<impl IntoResponse> {
+    app.auth.admin(&headers)?;
+    let materials = app.db.catalog(true).await?;
+    Ok((
+        [(header::CACHE_CONTROL, "no-store")],
+        Json(json!(
+            materials.iter().map(Material::card).collect::<Vec<_>>()
+        )),
+    ))
 }
 
 async fn admin_material(
@@ -579,11 +594,13 @@ mod tests {
     #[tokio::test]
     async fn private_routes_reject_missing_and_non_admin_identity_before_database_access() {
         let api = test_routes(PathBuf::from("web/out"));
-        let request = Request::get("/api/materials").body(Body::empty()).unwrap();
-        assert_eq!(
-            api.clone().oneshot(request).await.unwrap().status(),
-            StatusCode::UNAUTHORIZED
-        );
+        for path in ["/api/materials", "/api/admin/materials"] {
+            let request = Request::get(path).body(Body::empty()).unwrap();
+            assert_eq!(
+                api.clone().oneshot(request).await.unwrap().status(),
+                StatusCode::UNAUTHORIZED
+            );
+        }
 
         let student = r#"{"id":63,"first_name":"Студент"}"#;
         let seconds = time::OffsetDateTime::now_utc().unix_timestamp().to_string();
@@ -598,6 +615,7 @@ mod tests {
         let header = format!("tma {signed}");
         let id = Uuid::new_v4();
         let requests = [
+            Request::get("/api/admin/materials"),
             Request::get(format!("/api/admin/materials/{id}")),
             Request::put(format!("/api/materials/{id}/link?admin=true")),
             Request::post("/api/materials?subject=history&topic=Lecture".to_owned()),

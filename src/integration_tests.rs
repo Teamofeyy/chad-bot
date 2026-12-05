@@ -59,6 +59,20 @@ async fn proposal(app: &Router, id: Uuid, student: &str, filename: &str, input: 
     .await
 }
 
+async fn set_publication(app: &Router, id: Uuid, admin: &str, published: bool) -> Value {
+    response_json(
+        request(
+            app,
+            Request::put(format!("/api/admin/materials/{id}"))
+                .header(header::AUTHORIZATION, admin)
+                .header(header::CONTENT_TYPE, "application/json"),
+            Body::from(json!({"published": published}).to_string()),
+        )
+        .await,
+    )
+    .await
+}
+
 #[tokio::test]
 #[ignore = "requires disposable PostgreSQL and RustFS services"]
 async fn proposal_delivery_publication_and_download() {
@@ -135,19 +149,8 @@ async fn proposal_delivery_publication_and_download() {
             StatusCode::NOT_FOUND
         );
     }
-    let publication = format!("/api/admin/materials/{id}");
     for _ in 0..2 {
-        let data = response_json(
-            request(
-                &api,
-                Request::put(&publication)
-                    .header(header::AUTHORIZATION, &admin)
-                    .header(header::CONTENT_TYPE, "application/json"),
-                Body::from(r#"{"published":true}"#),
-            )
-            .await,
-        )
-        .await;
+        let data = set_publication(&api, id, &admin, true).await;
         assert_eq!(data["id"], id.to_string());
         assert_eq!(data["published"], true);
     }
@@ -199,22 +202,65 @@ async fn proposal_delivery_publication_and_download() {
         to_bytes(response.into_body(), 1000).await.unwrap(),
         &TEXT.as_bytes()[..6]
     );
-    response_json(
-        request(
-            &api,
-            Request::put(&publication)
-                .header(header::AUTHORIZATION, &admin)
-                .header(header::CONTENT_TYPE, "application/json"),
-            Body::from(r#"{"published":false}"#),
-        )
-        .await,
-    )
-    .await;
+    set_publication(&api, id, &admin, false).await;
     assert_eq!(
         request(&api, Request::get(relative), Body::empty())
             .await
             .status(),
         StatusCode::NOT_FOUND
+    );
+
+    let direct = Uuid::new_v4();
+    let uploaded = response_json(
+        request(
+            &api,
+            Request::post("/api/materials?subject=teamwork&topic=Admin+topic")
+                .header(header::AUTHORIZATION, &admin)
+                .header("x-file-name", filename)
+                .header("idempotency-key", direct.to_string()),
+            Body::from(TEXT),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(uploaded["published"], true);
+    set_publication(&api, direct, &admin, false).await;
+    let admin_list = request(
+        &api,
+        Request::get("/api/admin/materials").header(header::AUTHORIZATION, &admin),
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(admin_list.headers()[header::CACHE_CONTROL], "no-store");
+    let admin_list = response_json(admin_list).await;
+    let student_list = response_json(
+        request(
+            &api,
+            Request::get("/api/materials").header(header::AUTHORIZATION, &student),
+            Body::empty(),
+        )
+        .await,
+    )
+    .await;
+    for hidden in [id, direct].map(|id| id.to_string()) {
+        assert!(
+            admin_list
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|item| { item["id"] == hidden && item["published"] == false })
+        );
+        assert!(
+            !student_list
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|item| item["id"] == hidden)
+        );
+    }
+    assert_eq!(
+        set_publication(&api, direct, &admin, true).await["published"],
+        true
     );
 
     if let Ok(path) = env::var("MVP_TEST_LARGE_FILE") {

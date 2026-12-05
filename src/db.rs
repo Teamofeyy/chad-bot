@@ -102,15 +102,15 @@ impl Db {
             .await
     }
 
-    pub async fn catalog(&self) -> Result<Vec<Material>> {
-        self.run(|db| {
+    pub async fn catalog(&self, include_unpublished: bool) -> Result<Vec<Material>> {
+        self.run(move |db| {
             db.query(
                 &format!(
                     "{WITH_SUBJECT}
             LEFT JOIN topics t ON t.subject_id = m.subject_id AND t.title = m.topic_title
-            WHERE m.published ORDER BY s.title, t.position, m.topic_title, m.created_at"
+            WHERE m.published OR $1::boolean ORDER BY s.title, t.position, m.topic_title, m.created_at"
                 ),
-                &[],
+                &[if include_unpublished { "true" } else { "false" }],
             )
         })
         .await

@@ -163,11 +163,7 @@ export default function MiniApp() {
       {active.name === 'admin' && isAdmin && <>
         <Heading title="Админка" subtitle="Публикация материалов в общем каталоге." />
         <button className="button primary" onClick={() => navigate({ name: 'publish' })}>Добавить материал</button>
-        <h2>Опубликованные материалы</h2>
-        {catalog === 'failed' ? <Retry action={loadCatalog} /> : catalog === 'waiting' ? <p role="status">Загрузка…</p> :
-          <div className="card-list">{materials.length ? materials.map((file) =>
-            <Row key={file.id} title={file.topic} detail={file.filename} action={() => navigate({ name: 'proposal', id: file.id })} />
-          ) : <p className="muted">Здесь пока нет материалов.</p>}</div>}
+        <AdminMaterials navigate={navigate} />
       </>}
       {active.name === 'publish' && isAdmin && <>
         <Heading title="Добавить материал" />
@@ -421,6 +417,24 @@ function FileForm({ subjects, preset = '', maxBytes, onDone, admin = false, retr
       <progress max={100} value={progress} aria-label="Загрузка файла" />
     </div>}
   </form>;
+}
+
+function AdminMaterials({ navigate }: { navigate: Navigate }) {
+  const [state, setState] = useState<LoadState<FileCard[]>>({ status: 'loading' });
+  const load = useCallback(() => {
+    setState({ status: 'loading' });
+    json<FileCard[]>('/admin/materials').then((data) => setState({ status: 'ready', data }))
+      .catch((error) => setState({ status: 'failed', error: errorMessage(error, 'Не удалось загрузить материалы.') }));
+  }, []);
+  useEffect(load, [load]);
+
+  if (state.status === 'loading') return <p role="status">Загрузка…</p>;
+  if (state.status === 'failed') return <Retry action={load} text={state.error} />;
+  if (!state.data.length) return <p className="muted">Здесь пока нет материалов.</p>;
+  return <div className="card-list">{state.data.map((file) =>
+    <Row key={file.id} title={file.topic} detail={`${file.filename} · ${file.published ? 'Опубликован' : 'Не опубликован'}`}
+      action={() => navigate({ name: 'proposal', id: file.id })} />
+  )}</div>;
 }
 
 type PublicationDetails = { file: FileCard; sender: string };

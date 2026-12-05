@@ -49,6 +49,9 @@ export function request(path: string, options: RequestInit) {
     case '/me': return Response.json({ isAdmin });
     case '/subjects': return Response.json(subjects);
     case '/materials': return Response.json([...entries.values()].map(({ card }) => card).filter(({ published }) => published));
+    case '/admin/materials': return isAdmin
+      ? Response.json([...entries.values()].map(({ card }) => card))
+      : Response.json({ message: 'Доступ только для администратора.' }, { status: 403 });
   }
   const [, area, id, action] = route.pathname.split('/');
   const entry = entries.get(area === 'admin' ? action : id);
