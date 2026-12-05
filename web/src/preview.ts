@@ -11,7 +11,9 @@ const subjects: Subject[] = [
   { id: 'communication', title: 'Деловая коммуникация', topics: ['Деловые коммуникации'] },
 ];
 const options = new URLSearchParams(location.search);
-const isAdmin = options.get('admin') === '1';
+const isOwner = options.get('admin') === '1';
+const isAdmin = isOwner || options.get('admin') === 'member';
+const adminMembers = new Set(['1001']);
 let failUpload = options.get('failUpload') === '1';
 const entries = new Map<string, { card: FileCard; file: File }>();
 const fixtures: [id: string, subject: string, topicIndex: number, filename: string, text: string, published: boolean][] = [
@@ -61,14 +63,25 @@ export function request(path: string, requestOptions: RequestInit) {
   const route = new URL(path, location.origin);
   switch (route.pathname) {
     case '/config': return Response.json({ maxUploadBytes: 150_000_000 });
-    case '/me': return Response.json({ isAdmin });
+    case '/me': return Response.json({ isAdmin, canManageAdmins: isOwner });
     case '/subjects': return Response.json(subjects);
     case '/materials': return Response.json([...entries.values()].map(({ card }) => card).filter(({ published }) => published));
     case '/admin/materials': return isAdmin
       ? Response.json([...entries.values()].map(({ card }) => card))
       : Response.json({ message: 'Доступ только для администратора.' }, { status: 403 });
+    case '/admin/members': return isOwner
+      ? Response.json({ owner: '42', members: [...adminMembers] })
+      : Response.json({ message: 'Списком управляет главный администратор.' }, { status: 403 });
   }
   const [, area, id, action] = route.pathname.split('/');
+  if (area === 'admin' && id === 'members' && requestOptions.method === 'PUT') {
+    if (!isOwner) return Response.json({ message: 'Списком управляет главный администратор.' }, { status: 403 });
+    if (action === '42') return Response.json({ message: 'Главный администратор задаётся в настройках сервера.' }, { status: 400 });
+    const { enabled } = JSON.parse(typeof requestOptions.body === 'string' ? requestOptions.body : '{}');
+    if (enabled) adminMembers.add(action);
+    else adminMembers.delete(action);
+    return new Response(null, { status: 204 });
+  }
   const entry = entries.get(area === 'admin' ? action : id);
   if (entry && area === 'admin' && id === 'materials' && isAdmin) {
     if (requestOptions.method === 'PUT') {

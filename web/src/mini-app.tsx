@@ -5,14 +5,14 @@ import type { FormEvent } from 'react';
 import { ApiError, api, errorMessage, getTelegram, json, loadTelegram, localPreview, openExternal, upload } from './api';
 import { searchCatalog } from './catalog-search';
 import { guide } from './guide';
-import type { AppConfig, Field, FileCard, GuideCard, GuideLink, Subject as CatalogSubject } from './types';
+import type { AdminMembers, AppConfig, AppProfile, Field, FileCard, GuideCard, GuideLink, Subject as CatalogSubject } from './types';
 
 const tabs = [
   ['catalog', 'Материалы', 'books'], ['guide', 'Новичкам', 'compass'], ['offer', 'Предложить', 'upload'],
 ] as const;
 
 type Screen =
-  | { name: 'catalog' | 'guide' | 'sent' | 'admin' | 'publish' }
+  | { name: 'catalog' | 'guide' | 'sent' | 'admin' | 'publish' | 'members' }
   | { name: 'offer'; subject?: string }
   | { name: 'subject'; subject: CatalogSubject }
   | { name: 'topic'; file: FileCard; target?: string }
@@ -26,7 +26,7 @@ const screenRoot: Screen = { name: 'catalog' };
 
 export default function MiniApp() {
   const [config, setConfig] = useState<AppConfig>({ maxUploadBytes: 150_000_000 });
-  const [isAdmin, setAdmin] = useState(false);
+  const [{ isAdmin, canManageAdmins }, setProfile] = useState<AppProfile>({ isAdmin: false, canManageAdmins: false });
   const [auth, setAuth] = useState<'waiting' | 'outside' | 'failed' | 'ready'>('waiting');
   const [subjects, setSubjects] = useState<CatalogSubject[]>([]);
   const [materials, setMaterials] = useState<FileCard[]>([]);
@@ -58,8 +58,8 @@ export default function MiniApp() {
   const signIn = useCallback(async () => {
     setAuth('waiting');
     try {
-      const profile = await json<{ isAdmin: boolean }>('/me');
-      setAdmin(profile.isAdmin);
+      const profile = await json<AppProfile>('/me');
+      setProfile(profile);
       setAuth('ready');
       const initialProposal = new URLSearchParams(window.location.search).get('proposal');
       if (initialProposal && profile.isAdmin) setStack([screenRoot, { name: 'proposal', id: initialProposal }]);
@@ -173,7 +173,7 @@ export default function MiniApp() {
 
   const selectedTab = stack[0].name;
   const formProps = { subjects, maxBytes: config.maxUploadBytes, retry: loadCatalog, loading: catalog === 'waiting' };
-  const inAdmin = active.name === 'admin' || active.name === 'publish' || active.name === 'proposal';
+  const inAdmin = active.name === 'admin' || active.name === 'publish' || active.name === 'proposal' || active.name === 'members';
   return <>
     <header className="top">
       <div className="shell top-inner">
@@ -185,7 +185,7 @@ export default function MiniApp() {
       {parent && <button className="back" onClick={back}>
         <Icon name="back" />{parent.name === 'catalog' ? search.trim() ? 'К результатам' : 'К материалам'
           : parent.name === 'subject' ? 'К темам' : parent.name === 'topic' ? 'К теме'
-          : parent.name === 'guide' ? 'К справочнику' : parent.name === 'admin' ? 'К списку материалов' : 'Назад'}
+          : parent.name === 'guide' ? 'К справочнику' : parent.name === 'admin' ? active.name === 'members' ? 'К админке' : 'К списку материалов' : 'Назад'}
       </button>}
       {active.name === 'catalog' && <>
         <div className="catalog-header">
@@ -200,7 +200,11 @@ export default function MiniApp() {
       {active.name === 'read' && <Reader file={active.file} />}
       {active.name === 'guide' && <>
         <Heading title="Новичкам" />
-        <div className="card-list guide-list">{guide.map((item) => <Row key={item.title} icon="compass" title={item.title} detail={item.subtitle} action={() => navigate({ name: 'guideDetail', item })} />)}</div>
+        <div className="guide-highlights">{guide.slice(0, 2).map((item, index) => <Row key={item.title} featured
+          icon={index === 0 ? 'calendar' : 'compass'} tone={index === 0 ? 'blue' : 'gold'} title={item.title}
+          detail={item.subtitle} action={() => navigate({ name: 'guideDetail', item })} />)}</div>
+        <div className="stack-list">{guide.slice(2).map((item) => <Row key={item.title} icon="compass" title={item.title}
+          detail={item.subtitle} action={() => navigate({ name: 'guideDetail', item })} />)}</div>
       </>}
       {active.name === 'guideDetail' && <GuideDetail item={active.item} />}
       {active.name === 'offer' && <>
@@ -214,9 +218,13 @@ export default function MiniApp() {
       </div>}
       {active.name === 'admin' && isAdmin && <>
         <Heading title="Админка" subtitle="Публикация материалов в общем каталоге." />
-        <button className="button primary mb-4" onClick={() => navigate({ name: 'publish' })}><Icon name="plus" />Добавить материал</button>
+        <div className="actions mb-4">
+          <button className="button primary" onClick={() => navigate({ name: 'publish' })}><Icon name="plus" />Добавить материал</button>
+          {canManageAdmins && <button className="button secondary" onClick={() => navigate({ name: 'members' })}><Icon name="people" />Администраторы</button>}
+        </div>
         <AdminMaterials navigate={navigate} />
       </>}
+      {active.name === 'members' && canManageAdmins && <AdminAccess />}
       {active.name === 'publish' && isAdmin && <>
         <Heading title="Добавить материал" />
         <FileForm key="admin-upload" admin {...formProps} onDone={() => { void loadCatalog(); back(); }} />
@@ -241,7 +249,7 @@ export default function MiniApp() {
 function Brand() {
   return <div className="brand">
     <span className="brand-mark">ДГТУ</span>
-    <span>Прикладная лингвистика<small>1 курс</small></span>
+    <span>Мировые языки и культуры<small>Кафедра · 1 курс</small></span>
   </div>;
 }
 
@@ -266,7 +274,21 @@ const icons = {
   download: 'M12 4v12m-5-5 5 5 5-5M4 16v3a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-3',
   read: 'M12 6v14m0-14c-3-2-6-2-9-1v13c3-1 6-1 9 2 3-3 6-3 9-2V5c-3-1-6-1-9 1',
   plus: 'M12 5v14M5 12h14',
+  letters: 'm3 17 4-10 4 10m-7-3h6m4-2a3 3 0 0 1 6 0v5m0-4h-3a2 2 0 0 0 0 4h3',
+  globe: 'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0M3 12h18m-9-9c4 4 4 14 0 18-4-4-4-14 0-18',
+  sound: 'M3 10v4m4-7v10m5-13v16m5-13v10m4-7v4',
+  people: 'M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2m11-12a4 4 0 1 1-8 0 4 4 0 0 1 8 0m5 6a4 4 0 0 1 4 4v2m-5-16a4 4 0 0 1 0 8',
+  clock: 'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0m-9-5v5l3 2',
+  chat: 'M4 5h16v12h-9l-5 3v-3H4zm4 5h8m-8 3h6',
+  shield: 'M12 3 5 6v5c0 5 4 8 7 10 3-2 7-5 7-10V6zm-3 9 2 2 4-4',
+  calendar: 'M4 6h16v14H4zm0 4h16M8 3v6m8-6v6m-8 5h2m4 0h2m-8 3h2',
 } as const;
+
+const subjectStyles: Record<string, [keyof typeof icons, string]> = {
+  linguistics: ['books', 'blue'], grammar: ['letters', 'violet'], phonetics: ['sound', 'teal'],
+  military: ['shield', 'blue'], teamwork: ['people', 'teal'], ancient: ['globe', 'gold'],
+  communication: ['chat', 'violet'], history: ['clock', 'gold'],
+};
 
 function Icon({ name }: { name: keyof typeof icons }) {
   return <svg className="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7"
@@ -281,11 +303,11 @@ function Retry({ action, text = 'Не удалось загрузить мате
   return <div className="notice notice-error"><p role="alert">{text}</p><button className="button secondary" onClick={action}>Повторить</button></div>;
 }
 
-function Row({ title, detail, action, icon, published }: {
-  title: string; detail?: string; action: () => void; icon: keyof typeof icons; published?: boolean;
+function Row({ title, detail, action, icon, tone, featured, published }: {
+  title: string; detail?: string; action: () => void; icon: keyof typeof icons; tone?: string; featured?: boolean; published?: boolean;
 }) {
-  return <button className="row" type="button" onClick={action}>
-    <span className="icon-tile"><Icon name={icon} /></span>
+  return <button className="row" type="button" data-featured={featured || undefined} data-tone={tone} onClick={action}>
+    <span className="icon-tile" data-tone={tone}><Icon name={icon} /></span>
     <span className="row-text">
       <strong>{title}</strong>{detail && <small>{detail}</small>}
       {published !== undefined && <PublicationStatus published={published} />}
@@ -331,9 +353,11 @@ function Catalog({ subjects, materials, search, setSearch, navigate }: CatalogPr
     </div>}
     {Boolean(matches.subjects.length) && <section className="catalog-section">
       <h2 className="section-title">Предметы</h2>
-      <div className="card-list">{matches.subjects.map((subject) => <Row key={subject.id} icon="folder" title={subject.title}
-        detail={fileCount(counts.get(subject.id) ?? 0)}
-        action={() => navigate({ name: 'subject', subject })} />)}</div>
+      <div className="stack-list">{matches.subjects.map((subject) => {
+        const [icon, tone] = subjectStyles[subject.id] ?? ['folder', 'blue'];
+        return <Row key={subject.id} icon={icon} tone={tone} title={subject.title}
+          detail={fileCount(counts.get(subject.id) ?? 0)} action={() => navigate({ name: 'subject', subject })} />;
+      })}</div>
     </section>}
     {Boolean(matches.topics.length) && <section className="catalog-section">
       <h2 className="section-title">Темы</h2>
@@ -371,7 +395,7 @@ function Subject({ screen, materials, navigate }: CatalogScreenProps<'subject'>)
     <Heading title={subject.title} />
     {topics.size ? <section>
       <h2 className="section-title">Темы</h2>
-      <div className="card-list">{[...topics].map(([title, files]) => <Row key={title} icon="books" title={title}
+      <div className="stack-list">{[...topics].map(([title, files]) => <Row key={title} icon="books" title={title}
         detail={[fileCount(files.length), ...new Set(files.map((file) => file.format))].join(' · ')}
         action={() => navigate({ name: 'topic', file: files[0] })} />)}</div>
     </section> : <div className="notice">
@@ -400,10 +424,10 @@ function Topic({ screen, materials, navigate }: CatalogScreenProps<'topic'>) {
 
 function FileSummary({ file }: { file: FileCard }) {
   return <div className="file-summary">
-    <span className="icon-tile"><Icon name="file" /></span>
+    <span className="file-kind" data-format={file.format}>{file.format}</span>
     <div className="min-w-0">
       <strong>{file.filename}</strong>
-      <p className="file-meta"><span className="format">{file.format}</span><span>{sizeLabel(file.size)}</span></p>
+      <p className="meta mt-1">{sizeLabel(file.size)}</p>
     </div>
   </div>;
 }
@@ -606,6 +630,71 @@ function AdminMaterials({ navigate }: { navigate: Navigate }) {
     <Row key={file.id} icon="file" title={file.topic} detail={`${file.filename} · ${file.format} · ${sizeLabel(file.size)}`} published={file.published}
       action={() => navigate({ name: 'proposal', id: file.id })} />
   )}</div>;
+}
+
+function AdminAccess() {
+  const [state, setState] = useState<LoadState<AdminMembers>>({ status: 'loading' });
+  const [id, setId] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState<{ text: string; error?: boolean } | null>(null);
+  const load = useCallback(() => {
+    setState({ status: 'loading' });
+    json<AdminMembers>('/admin/members').then((data) => setState({ status: 'ready', data }))
+      .catch((error) => setState({ status: 'failed', error: errorMessage(error, 'Не удалось загрузить список администраторов.') }));
+  }, []);
+  useEffect(load, [load]);
+
+  async function change(member: string, enabled: boolean) {
+    if (busy || state.status !== 'ready') return;
+    if (!/^[1-9]\d{0,15}$/.test(member) || Number(member) >= 2 ** 52) {
+      setNotice({ text: 'Укажи числовой Telegram ID.', error: true });
+      return;
+    }
+    setBusy(true);
+    setNotice(null);
+    try {
+      await api(`/admin/members/${member}`, {
+        method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ enabled }),
+      });
+      const { owner, members } = state.data;
+      setState({ status: 'ready', data: { owner, members: enabled
+        ? [...new Set([...members, member])].sort((a, b) => Number(a) - Number(b)) : members.filter((id) => id !== member) } });
+      if (enabled) setId('');
+      setNotice({ text: enabled ? `Доступ выдан для ${member}.` : `Доступ снят для ${member}.` });
+    } catch (error) {
+      setNotice({ text: errorMessage(error, 'Не удалось изменить доступ. Повтори попытку.'), error: true });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return <>
+    <Heading title="Администраторы" />
+    {state.status === 'loading' ? <Loading /> : state.status === 'failed' ? <Retry action={load} text={state.error} /> : <>
+      <form className="panel form mb-4" noValidate onSubmit={(event) => { event.preventDefault(); void change(id.trim(), true); }}>
+        <fieldset disabled={busy}>
+          <div className="form-group">
+            <label htmlFor="admin-id">Telegram ID нового администратора</label>
+            <input id="admin-id" type="text" inputMode="numeric" value={id} onChange={(event) => {
+              setId(event.target.value);
+              setNotice(null);
+            }} aria-describedby="admin-id-help" />
+            <p className="meta" id="admin-id-help">Попроси человека отправить боту команду <code>/id</code> и прислать число.</p>
+          </div>
+          <button type="submit" className="button primary"><Icon name="plus" />Добавить администратора</button>
+        </fieldset>
+      </form>
+      {notice && <p className={notice.error ? 'notice notice-error mb-4' : 'notice success mb-4'} role={notice.error ? 'alert' : 'status'}>{notice.text}</p>}
+      <ul className="stack-list member-list" aria-label="У кого есть доступ">
+        <li><div><strong>Главный администратор</strong><p className="meta">Telegram ID {state.data.owner}</p></div></li>
+        {state.data.members.map((member) => <li key={member}>
+          <div><strong>Администратор</strong><p className="meta">Telegram ID {member}</p></div>
+          <button type="button" className="button secondary" disabled={busy} aria-label={`Снять доступ у ${member}`}
+            onClick={() => void change(member, false)}>Снять доступ</button>
+        </li>)}
+      </ul>
+    </>}
+  </>;
 }
 
 type PublicationDetails = { file: FileCard; sender: string };

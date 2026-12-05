@@ -39,6 +39,8 @@
   --success-panel: #e5f6ee;
   --hidden-status: #624500;
   --hidden-panel: #fff3ce;
+  --violet: #592887;
+  --violet-panel: #f0eafa;
   --safe-block-start: max(env(safe-area-inset-top), var(--safe-top, 0px));
   --safe-block-end: max(env(safe-area-inset-bottom), var(--safe-bottom, 0px));
   --gutter: clamp(1rem, 3vw, 2rem);
@@ -64,6 +66,8 @@
     --success-panel: #1c3c39;
     --hidden-status: #ffe19a;
     --hidden-panel: #443717;
+    --violet: #e4ceff;
+    --violet-panel: #392b52;
   }
 }
 
@@ -93,7 +97,7 @@
     padding-block-start: var(--safe-block-start);
   }
   .top-inner { @apply flex min-h-16 items-center justify-between gap-2 py-2; }
-  .brand { @apply flex min-w-0 items-center gap-2.5 text-sm font-bold leading-tight; }
+  .brand { @apply flex min-w-0 items-center gap-2.5 text-sm font-bold leading-tight sm:text-base; }
   .brand small { @apply mt-0.5 block text-sm font-medium text-muted; }
   .brand-mark {
     @apply shrink-0 rounded-lg bg-accent px-2.5 py-2 text-sm font-extrabold;
@@ -106,17 +110,19 @@
     padding-block-end: calc(var(--nav-space) + 1.25rem);
   }
   .heading { @apply mb-5; }
-  .heading h1 { @apply text-[clamp(1.75rem,7.3vw,2rem)] leading-[1.13] font-extrabold tracking-[-0.025em] text-balance sm:text-4xl; }
+  .heading h1 { @apply text-[clamp(1.75rem,7.5vw,2.125rem)] leading-[1.1] font-extrabold tracking-[-0.028em] text-balance sm:text-4xl; }
   .heading .subtitle { @apply mt-2 text-base text-muted; }
   .heading .context { @apply mb-2 text-sm font-semibold text-accent; }
-  .section-title { @apply mb-2.5 text-lg font-bold; }
+  .section-title { @apply mb-2.5 text-xl leading-tight font-bold; }
   .catalog-header {
-    @apply relative mb-5 rounded-2xl p-4 sm:mb-6 sm:p-6;
+    @apply relative mb-6 rounded-[1.25rem] p-4 sm:p-6;
     color: var(--hero-text);
     background-color: var(--hero);
-    background-image: linear-gradient(115deg, transparent 62%, #ffffff09 62%, #ffffff09 78%, #ffffff00 78%);
+    background-image: radial-gradient(ellipse at 90% 0, #8cdaff38, transparent 60%),
+      repeating-linear-gradient(124deg, transparent 0 2.4rem, #ffffff12 2.4rem 2.5rem, transparent 2.5rem 3.9rem);
   }
   .catalog-header .heading { @apply mb-4; }
+  .catalog-header h1 { @apply text-[clamp(2.125rem,10vw,2.625rem)] leading-none tracking-[-0.045em] sm:text-5xl; }
   .catalog-header .subtitle { color: var(--hero-muted); }
   .catalog-section + .catalog-section { @apply mt-5; }
   .search-box {
@@ -130,8 +136,14 @@
   input::placeholder { color: var(--muted); opacity: 1; }
   .clear-search { @apply grid size-11 shrink-0 place-items-center rounded-lg text-muted hover:bg-tint; }
   .card-list { @apply grid gap-2.5; }
-  .guide-list { @apply sm:grid-cols-2; }
+  .guide-highlights { @apply mb-4 grid grid-cols-2 gap-2.5; }
   .panel, .row, .notice { @apply rounded-xl border border-line bg-surface; }
+  .stack-list { @apply rounded-2xl border border-line bg-surface; }
+  .stack-list .row { @apply rounded-none border-0 bg-transparent hover:bg-tint; }
+  .stack-list .row:focus-visible { outline-offset: -3px; }
+  .stack-list .row + .row, .member-list li + li { @apply border-t border-line; }
+  .stack-list .row:first-child { @apply rounded-t-2xl; }
+  .stack-list .row:last-child { @apply rounded-b-2xl; }
   .panel, .notice { @apply p-4 sm:p-5; }
   .notice > p + .button { @apply mt-3; }
   .notice-error { background: var(--error-panel); color: var(--danger); }
@@ -146,6 +158,13 @@
     @apply flex min-h-16 w-full items-center gap-3 px-3 py-2.5 text-left text-ink sm:px-4;
   }
   .row:hover { @apply border-accent bg-tint; }
+  .row[data-featured] {
+    @apply grid h-full grid-cols-[1fr_auto] content-start items-start gap-2 py-3;
+    background: var(--tint);
+  }
+  .row[data-featured][data-tone="gold"] { background: var(--hidden-panel); }
+  .row[data-featured] .row-text { @apply col-span-2 row-start-2; }
+  .row[data-featured] .row-arrow { @apply self-center; }
   .row-text { @apply min-w-0 flex-1; }
   .row strong { @apply block text-base leading-snug font-semibold; }
   .row small { @apply mt-0.5 block text-sm text-muted; overflow-wrap: anywhere; }
@@ -153,6 +172,11 @@
   .row-arrow .icon { @apply size-4; }
   .icon { @apply size-5 shrink-0; }
   .icon-tile { @apply grid size-10 shrink-0 place-items-center rounded-lg bg-tint text-accent; }
+  .icon-tile[data-tone="violet"] { background: var(--violet-panel); color: var(--violet); }
+  .icon-tile[data-tone="teal"], .file-kind[data-format="TXT"] { background: var(--success-panel); color: var(--success); }
+  .icon-tile[data-tone="gold"], .file-kind[data-format="PPTX"] { background: var(--hidden-panel); color: var(--hidden-status); }
+  .file-kind[data-format="PDF"] { background: var(--error-panel); color: var(--danger); }
+  .row[data-featured] .icon-tile { background: var(--panel); }
   .meta { @apply text-sm text-muted; overflow-wrap: anywhere; }
 
   .button, .quiet, .back {
@@ -171,9 +195,11 @@
   .file-card { @apply grid gap-3.5; }
   .file-card .actions .button { @apply px-3 text-sm; }
   .file-summary { @apply flex items-start gap-3; }
-  .file-summary strong { @apply block text-base leading-snug font-semibold; }
-  .file-meta { @apply mt-1.5 flex flex-wrap items-center gap-2 text-sm text-muted; }
-  .format { @apply rounded-md bg-tint px-1.5 py-0.5 text-sm leading-tight font-semibold text-accent; }
+  .file-summary strong { @apply block text-base leading-snug font-bold; }
+  .file-kind { @apply grid h-11 min-w-12 shrink-0 place-items-center rounded-lg bg-tint px-1.5 text-xs font-extrabold tracking-wide text-accent; }
+  .member-list { @apply max-w-[36rem]; }
+  .member-list li { @apply flex flex-wrap items-center justify-between gap-2 p-3 sm:px-4; }
+  .member-list .button { color: var(--danger); }
   .publication-status {
     @apply mt-0.5 inline-flex rounded-md px-2 py-0.5 text-sm font-semibold;
     background: var(--hidden-panel);

@@ -22,6 +22,16 @@ export interface AppConfig {
   maxUploadBytes: number;
 }
 
+export interface AppProfile {
+  isAdmin: boolean;
+  canManageAdmins: boolean;
+}
+
+export interface AdminMembers {
+  owner: string;
+  members: string[];
+}
+
 export type Field = 'subject' | 'topic' | 'file';
 export type GuideLink = [label: string, url: string];
 

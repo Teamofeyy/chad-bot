@@ -61,7 +61,7 @@ awk -v host='203.0.113.10' '{print host, $1, $2}' /etc/ssh/ssh_host_ed25519_key.
 | `VPS_PORT` | SSH-порт. По умолчанию `22` |
 | `PUBLIC_URL` | Публичный адрес Mini App, например `https://mini.example.org` |
 | `TELEGRAM_BOT_USERNAME` | Имя бота без `@` |
-| `TELEGRAM_ADMIN_ID` | Числовой ID администратора |
+| `TELEGRAM_ADMIN_ID` | Числовой ID главного администратора и получателя предложений |
 
 Pull request запускает проверки. Push в `main` или ручной запуск **CI and deploy** для `main` после проверок собирает образ `linux/amd64`, публикует его с тегом SHA коммита и разворачивает по digest через SSH. Caddy принимает запросы на `80` и `443`. PostgreSQL, RustFS и порт приложения доступны в сети Compose.
 

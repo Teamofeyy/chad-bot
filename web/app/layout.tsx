@@ -3,7 +3,7 @@ import type { ReactNode } from 'react';
 import '../src/style.css';
 
 export const metadata: Metadata = {
-  title: 'Первокурсник · Прикладная лингвистика',
+  title: '1 курс · Мировые языки и культуры · ДГТУ',
 };
 
 export const viewport: Viewport = {
