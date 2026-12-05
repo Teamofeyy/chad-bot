@@ -1,0 +1,10 @@
+{$PUBLIC_URL} {
+	@uploads {
+		method POST
+		path /api/materials /api/proposals
+	}
+	request_body @uploads {
+		max_size 150000000
+	}
+	reverse_proxy app:3000
+}

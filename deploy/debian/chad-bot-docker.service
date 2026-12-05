@@ -1,0 +1,15 @@
+[Unit]
+Description=Chad Bot Docker Engine
+After=network-online.target nix-daemon.socket
+Wants=network-online.target
+
+[Service]
+Type=notify
+Environment=PATH=/nix/var/nix/profiles/chad-bot/bin:/usr/sbin:/usr/bin
+ExecStart=/nix/var/nix/profiles/chad-bot/bin/dockerd --group=root
+Restart=on-failure
+Delegate=yes
+KillMode=process
+
+[Install]
+WantedBy=multi-user.target

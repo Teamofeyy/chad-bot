@@ -1,0 +1,166 @@
+name: CI and deploy
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  checks:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: TypeScript and Next.js
+        env:
+          NEXT_TELEMETRY_DISABLED: '1'
+        run: |
+          npm install --global pnpm@10.34.5
+          pnpm --dir web install --frozen-lockfile
+          pnpm --dir web typecheck
+          pnpm --dir web build
+      - name: Rust format and tests
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libpq-dev
+          rustup toolchain install 1.99.0 --profile minimal --component rustfmt
+          cargo +1.99.0 fmt --all -- --check
+          cargo +1.99.0 test --locked
+      - name: Integration and Caddy configuration
+        env:
+          POSTGRES_PASSWORD: ci-postgres
+          DATABASE_URL: postgresql://linguistics:ci-postgres@127.0.0.1:5432/linguistics
+          RUSTFS_ENDPOINT: http://127.0.0.1:9000
+          RUSTFS_BUCKET: linguistics-ci
+          RUSTFS_ACCESS_KEY: ci-rustfs-key
+          RUSTFS_SECRET_KEY: ci-rustfs-secret
+          APP_IMAGE: chad-bot:ci
+          PUBLIC_URL: https://ci.example.org
+          TELEGRAM_BOT_TOKEN: '123:ci'
+          TELEGRAM_BOT_USERNAME: ci_bot
+          TELEGRAM_ADMIN_ID: '42'
+        run: |
+          bash -n deploy/debian/install.sh
+          bash deploy/test-deploy.sh
+          docker compose -f deploy/compose.yaml config --quiet
+          docker compose -f deploy/compose.yaml run --rm --no-deps caddy caddy validate --config /etc/caddy/Caddyfile
+          docker compose up -d --wait --wait-timeout 90
+          curl -fsS --retry 20 --retry-all-errors --retry-delay 2 --max-time 5 http://127.0.0.1:9000/health/ready
+          cargo +1.99.0 test --locked proposal_delivery_publication_and_download -- --ignored
+
+  image:
+    if: github.ref == 'refs/heads/main'
+    needs: checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    outputs:
+      reference: ${{ steps.push.outputs.reference }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build and push to Docker Hub
+        id: push
+        env:
+          DOCKERHUB_USERNAME: ${{ vars.DOCKERHUB_USERNAME }}
+          DOCKERHUB_IMAGE: ${{ vars.DOCKERHUB_IMAGE }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          : "${DOCKERHUB_USERNAME:?Set DOCKERHUB_USERNAME}" "${DOCKERHUB_TOKEN:?Set DOCKERHUB_TOKEN}"
+          [[ "$DOCKERHUB_IMAGE" =~ ^[a-z0-9][a-z0-9_-]*/[a-z0-9][a-z0-9._-]*$ ]] || {
+            echo 'DOCKERHUB_IMAGE must be namespace/repository.' >&2
+            exit 1
+          }
+          printf '%s\n' "$DOCKERHUB_TOKEN" | docker login --username "$DOCKERHUB_USERNAME" --password-stdin
+          image="docker.io/$DOCKERHUB_IMAGE"
+          docker buildx build --platform linux/amd64 --tag "$image:$GITHUB_SHA" \
+            --metadata-file "$RUNNER_TEMP/image.json" --push .
+          digest=$(jq -er '."containerimage.digest" | select(test("^sha256:[0-9a-f]{64}$"))' "$RUNNER_TEMP/image.json")
+          printf 'reference=%s@%s\n' "$image" "$digest" >> "$GITHUB_OUTPUT"
+
+  deploy:
+    needs: image
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    environment: production
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Deploy over SSH
+        env:
+          APP_IMAGE: ${{ needs.image.outputs.reference }}
+          DOCKERHUB_USERNAME: ${{ vars.DOCKERHUB_USERNAME }}
+          DOCKERHUB_PULL_TOKEN: ${{ secrets.DOCKERHUB_PULL_TOKEN }}
+          VPS_HOST: ${{ vars.VPS_HOST }}
+          VPS_PORT: ${{ vars.VPS_PORT || '22' }}
+          VPS_SSH_PRIVATE_KEY: ${{ secrets.VPS_SSH_PRIVATE_KEY }}
+          VPS_KNOWN_HOSTS: ${{ secrets.VPS_KNOWN_HOSTS }}
+          PUBLIC_URL: ${{ vars.PUBLIC_URL }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_BOT_USERNAME: ${{ vars.TELEGRAM_BOT_USERNAME }}
+          TELEGRAM_ADMIN_ID: ${{ vars.TELEGRAM_ADMIN_ID }}
+        run: |
+          : "${VPS_HOST:?Set VPS_HOST}" "${APP_IMAGE:?Missing release image}"
+          : "${VPS_SSH_PRIVATE_KEY:?Set VPS_SSH_PRIVATE_KEY}" "${VPS_KNOWN_HOSTS:?Set VPS_KNOWN_HOSTS}"
+          if [[ ! "$PUBLIC_URL" =~ ^https://[a-zA-Z0-9][a-zA-Z0-9.-]*\.[a-zA-Z0-9-]+$ ||
+                ! "$TELEGRAM_BOT_TOKEN" =~ ^[0-9]+:[a-zA-Z0-9_-]+$ ||
+                ! "$TELEGRAM_BOT_USERNAME" =~ ^[a-zA-Z0-9_]+$ ||
+                ! "$TELEGRAM_ADMIN_ID" =~ ^[1-9][0-9]*$ ]]; then
+            echo 'Check PUBLIC_URL, TELEGRAM_BOT_TOKEN, TELEGRAM_BOT_USERNAME and TELEGRAM_ADMIN_ID.' >&2
+            exit 1
+          fi
+          umask 077
+          printf '%s\n' "$VPS_SSH_PRIVATE_KEY" > "$RUNNER_TEMP/deploy_key"
+          printf '%s\n' "$VPS_KNOWN_HOSTS" > "$RUNNER_TEMP/known_hosts"
+          bundle=$(mktemp -d)
+          cp -R deploy/{compose.yaml,Caddyfile,deploy.sh,debian} "$bundle/"
+          printf 'APP_IMAGE=%s\nPUBLIC_URL=%s\nTELEGRAM_BOT_TOKEN=%s\nTELEGRAM_BOT_USERNAME=%s\nTELEGRAM_ADMIN_ID=%s\n' \
+            "$APP_IMAGE" "$PUBLIC_URL" "$TELEGRAM_BOT_TOKEN" "$TELEGRAM_BOT_USERNAME" "$TELEGRAM_ADMIN_ID" > "$bundle/image.env"
+          : > "$bundle/registry-auth"
+          if [[ -n "$DOCKERHUB_PULL_TOKEN" ]]; then
+            printf '%s\n%s\n' "$DOCKERHUB_USERNAME" "$DOCKERHUB_PULL_TOKEN" > "$bundle/registry-auth"
+          fi
+          tar -C "$bundle" -cf - compose.yaml Caddyfile deploy.sh image.env debian registry-auth |
+            ssh -T -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes \
+              -o ConnectTimeout=15 -o ServerAliveInterval=15 \
+              -o "UserKnownHostsFile=$RUNNER_TEMP/known_hosts" -i "$RUNNER_TEMP/deploy_key" \
+              -p "$VPS_PORT" -l root -- "$VPS_HOST" '
+                set -eu
+                umask 077
+                root="$HOME/chad-bot"
+                install -d -m 700 "$root"
+                scratch=$(mktemp -d)
+                trap "rm -rf -- \"\$scratch\"" EXIT
+                tar -xf - -C "$scratch"
+                bash "$scratch/debian/install.sh"
+                export PATH="/nix/var/nix/profiles/chad-bot/bin:$PATH"
+                if test -s "$scratch/registry-auth"; then
+                  export DOCKER_CONFIG="$scratch/docker-config"
+                  {
+                    IFS= read -r dockerhub_user
+                    docker login --username "$dockerhub_user" --password-stdin
+                  } < "$scratch/registry-auth"
+                fi
+                release=$(mktemp -d "$root/release.XXXXXXXX")
+                mv "$scratch/compose.yaml" "$scratch/Caddyfile" "$scratch/deploy.sh" "$scratch/image.env" "$release/"
+                bash "$release/deploy.sh"
+              '

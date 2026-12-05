@@ -1,0 +1,13 @@
+*
+!Cargo.toml
+!Cargo.lock
+!migrations/
+!src/
+!web/
+web/*
+!web/app/
+!web/src/
+!web/next.config.ts
+!web/package.json
+!web/pnpm-lock.yaml
+!web/tsconfig.json
