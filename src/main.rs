@@ -1,6 +1,7 @@
 mod auth;
 mod bot;
 mod db;
+mod documents;
 mod error;
 mod files;
 mod import;
@@ -29,6 +30,7 @@ use crate::{
     auth::{Auth, MAX_USER_ID, User},
     bot::Bot,
     db::{AdminSection, Db, Material},
+    documents::Documents,
     error::{Error, Result},
     files::{Upload, media_type},
     preview::Previews,
@@ -44,6 +46,7 @@ struct App {
     bot_url: String,
     uploads: Semaphore,
     previews: Previews,
+    documents: Documents,
     web: PathBuf,
 }
 
@@ -154,6 +157,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         bot_url: format!("https://t.me/{bot_username}"),
         uploads: Semaphore::new(4),
         previews: Previews::default(),
+        documents: Documents::default(),
         web: web.into(),
     });
     let listener =
@@ -183,6 +187,7 @@ fn routes(app: AppState) -> Router {
         .route("/", get(index))
         .route("/_next/static/{*asset}", get(asset))
         .route("/assets/{name}", get(public_asset))
+        .route("/pdfjs/{*asset}", get(pdfjs_asset))
         .route("/health", get(|| async { "ok" }))
         .route("/api/config", get(config))
         .route("/api/me", get(me))
@@ -201,6 +206,7 @@ fn routes(app: AppState) -> Router {
         .route("/api/materials/{id}/link", put(download_link))
         .route("/api/materials/{id}/text", get(read_text))
         .route("/api/materials/{id}/preview", get(document_preview))
+        .route("/api/materials/{id}/document", get(read_document))
         .route("/download/{id}", get(download))
         .with_state(app)
 }
@@ -221,6 +227,8 @@ async fn asset(State(app): State<AppState>, Path(name): Path<String>) -> Result<
     let content_type = match name.rsplit_once('.') {
         Some((_, "js")) => "text/javascript; charset=utf-8",
         Some((_, "css")) => "text/css; charset=utf-8",
+        Some((_, "svg")) => "image/svg+xml",
+        Some((_, "png")) => "image/png",
         _ => return Err(Error::missing()),
     };
     static_file(
@@ -250,6 +258,29 @@ async fn public_asset(State(app): State<AppState>, Path(name): Path<String>) -> 
         _ => return Err(Error::missing()),
     };
     static_file(app.web.join("assets").join(name), content_type, "no-cache").await
+}
+
+async fn pdfjs_asset(State(app): State<AppState>, Path(name): Path<String>) -> Result<Response> {
+    if !name.split('/').all(asset_component) {
+        return Err(Error::missing());
+    }
+    let media = match name.rsplit('/').next().unwrap_or_default() {
+        basename if basename.starts_with("LICENSE") => "text/plain; charset=utf-8",
+        basename => match basename.rsplit_once('.') {
+            Some((_, "js" | "mjs")) => "text/javascript; charset=utf-8",
+            Some((_, "wasm")) => "application/wasm",
+            Some((_, "ttf")) => "font/ttf",
+            Some((_, "otf")) => "font/otf",
+            Some((_, "pfb" | "bcmap" | "icc")) => "application/octet-stream",
+            _ => return Err(Error::missing()),
+        },
+    };
+    static_file(
+        app.web.join("pdfjs").join(name),
+        media,
+        "public, max-age=31536000, immutable",
+    )
+    .await
 }
 
 async fn static_file(
@@ -656,6 +687,27 @@ async fn read_text(
     serve_file(&app, material, false, None).await
 }
 
+async fn read_document(
+    State(app): State<AppState>,
+    Path(id): Path<Uuid>,
+    Query(input): Query<LinkRequest>,
+    headers: HeaderMap,
+) -> Result<Response> {
+    if input.admin {
+        app.admin(&headers).await?;
+    } else {
+        app.auth.user(&headers)?;
+    }
+    let file = find_visible(&app, id, input.admin).await?;
+    let range = headers
+        .get(header::RANGE)
+        .and_then(|value| value.to_str().ok());
+    if file.format == "PDF" {
+        return serve_file(&app, file, false, range).await;
+    }
+    app.documents.serve(&app.storage, &file, range).await
+}
+
 async fn find_visible(app: &App, id: Uuid, privileged: bool) -> Result<Material> {
     app.db
         .find(id)
@@ -740,6 +792,7 @@ mod tests {
             bot_url: "https://t.me/example_bot".into(),
             uploads: Semaphore::new(1),
             previews: Previews::default(),
+            documents: Documents::default(),
             web,
         }))
     }

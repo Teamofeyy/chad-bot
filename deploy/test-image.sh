@@ -33,6 +33,9 @@ if ! "${compose[@]}" up --detach --pull missing --wait --wait-timeout 90 app; th
 fi
 
 "${compose[@]}" exec -T app pdftoppm -v
+"${compose[@]}" exec -T -e HOME=/tmp app soffice --version
+worker=$("${compose[@]}" exec -T app find /app/web/out/pdfjs -name pdf.worker.mjs)
+"${compose[@]}" exec -T app curl -fsS --max-time 10 -o /dev/null "http://127.0.0.1:3000${worker#/app/web/out}"
 
 for asset in "$directory"/../web/public/assets/*; do
     name=${asset##*/}

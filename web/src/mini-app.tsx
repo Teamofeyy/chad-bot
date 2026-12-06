@@ -7,7 +7,7 @@ import { searchCatalog } from './catalog-search';
 import { fileLabel } from './file-label';
 import { guide } from './guide';
 import { Icon } from './icon';
-import { DocumentPreview } from './document-preview';
+import { DocumentReader } from './document-reader';
 import type { AdminMembers, AdminSection, AppConfig, AppProfile, Field, FileCard, GuideCard, GuideLink, MaterialOrigin, Subject as CatalogSubject } from './types';
 
 const tabs = [
@@ -21,7 +21,7 @@ type Screen =
   | { name: 'subject'; subject: CatalogSubject }
   | { name: 'topic'; file: FileCard; target?: string }
   | { name: 'read'; file: FileCard; admin?: boolean }
-  | { name: 'preview'; file: FileCard; admin?: boolean }
+  | { name: 'document'; file: FileCard; admin?: boolean }
   | { name: 'guideDetail'; item: GuideCard }
   | { name: 'proposal'; id: string };
 
@@ -183,15 +183,15 @@ export default function MiniApp() {
   const selectedTab = stack[0].name;
   const formProps = { subjects, maxBytes: config.maxUploadBytes, retry: loadCatalog, loading: catalog === 'waiting' };
   const inAdmin = active.name === 'admin' || active.name === 'publish' || active.name === 'proposal'
-    || active.name === 'members' || ((active.name === 'read' || active.name === 'preview') && active.admin);
+    || active.name === 'members' || ((active.name === 'read' || active.name === 'document') && active.admin);
   return <>
-    <header className="top">
+    {active.name !== 'document' && <header className="top">
       <div className="shell top-inner">
         <Brand />
         {isAdmin && !inAdmin && <button className="button secondary" onClick={() => navigate(adminRoot)}>Админка</button>}
       </div>
-    </header>
-    <main className="shell content" id="content">
+    </header>}
+    <main className="shell content" id="content" data-document={active.name === 'document' || undefined}>
       {parent && <button className="back" onClick={back}>
         <Icon name="back" />{parent.name === 'catalog' ? search.trim() ? 'К результатам' : 'К материалам'
           : parent.name === 'subject' ? 'К темам' : parent.name === 'topic' ? 'К теме'
@@ -209,13 +209,12 @@ export default function MiniApp() {
       {active.name === 'subject' && <Subject screen={active} materials={materials} navigate={navigate} />}
       {active.name === 'topic' && <Topic screen={active} materials={materials} navigate={navigate} />}
       {active.name === 'read' && <Reader file={active.file} admin={active.admin} />}
-      {active.name === 'preview' && <>
-        <Heading title={fileLabel(active.file).title} context={active.file.subject} />
-        <div className="reader-tools">
-          <FileMetadata file={active.file} />
+      {active.name === 'document' && <>
+        <div className="document-heading">
+          <Heading title={fileLabel(active.file).title} />
           <Download file={active.file} admin={active.admin} />
         </div>
-        <DocumentPreview file={active.file} admin={active.admin} />
+        <DocumentReader file={active.file} admin={active.admin} />
       </>}
       {active.name === 'guide' && <>
         <Heading title="Новичкам" />
@@ -411,7 +410,7 @@ function Topic({ screen, materials, navigate }: CatalogScreenProps<'topic'>) {
       <FileSummary file={entry} />
       <div className="file-actions">
         <OpenFile file={entry} navigate={navigate} />
-        <Download file={entry} primary={entry.format !== 'TXT' && !entry.preview} />
+        <Download file={entry} primary={!canRead(entry)} />
       </div>
     </section>)}</div>
   </>;
@@ -431,11 +430,15 @@ function FileMetadata({ file }: { file: FileCard }) {
   </div>;
 }
 
+function canRead(file: FileCard) {
+  return !localPreview || file.format === 'TXT' || file.format === 'PDF' || Boolean(file.preview);
+}
+
 function OpenFile({ file, navigate, admin }: { file: FileCard; navigate: Navigate; admin?: boolean }) {
-  if (file.format !== 'TXT' && !file.preview) return null;
+  if (!canRead(file)) return null;
   const text = file.format === 'TXT';
-  return <button className="button primary" onClick={() => navigate({ name: text ? 'read' : 'preview', file, admin })}>
-    <Icon name={text ? 'read' : 'view'} />{admin ? 'Просмотреть файл' : text ? 'Читать' : 'Предпросмотр'}
+  return <button className="button primary" onClick={() => navigate({ name: text ? 'read' : 'document', file, admin })}>
+    <Icon name={text ? 'read' : 'view'} />{admin ? 'Просмотреть файл' : file.format === 'PPTX' ? 'Открыть слайды' : 'Читать'}
   </button>;
 }
 
@@ -885,8 +888,8 @@ function Publication({ id, onChange, onRemoved, navigate }: {
       <p className="visibility" role="status">{file.published ? 'Файл виден студентам в каталоге.' : 'Файл скрыт от студентов.'}</p>
       <div className="file-actions">
         <OpenFile file={file} navigate={navigate} admin />
-        <Download file={file} admin primary={file.format !== 'TXT' && !file.preview}
-          label={file.format !== 'TXT' && !file.preview ? 'Скачать файл для проверки' : undefined} />
+        <Download file={file} admin primary={!canRead(file)}
+          label={!canRead(file) ? 'Скачать файл для проверки' : undefined} />
         <button className="button secondary" disabled={busy} onClick={toggle}>{file.published ? 'Снять с публикации' : 'Опубликовать'}</button>
       </div>
       {!pending && <div className="remove-material">

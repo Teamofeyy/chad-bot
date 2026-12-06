@@ -5,6 +5,7 @@
 /web/dist/
 /web/.next/
 /web/out/
+/web/public/pdfjs/
 /web/next-env.d.ts
 /web/*.tsbuildinfo
 /result

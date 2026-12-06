@@ -1,8 +1,10 @@
 use std::{path::Path, time::Duration};
 
+use futures_util::StreamExt;
 use reqwest::{Client, Method, RequestBuilder, Response, StatusCode};
 use sha2::{Digest, Sha256};
 use time::{OffsetDateTime, macros::format_description};
+use tokio::io::AsyncWriteExt;
 use tokio_util::io::ReaderStream;
 use url::Url;
 
@@ -102,6 +104,30 @@ impl Storage {
             return Ok(response);
         }
         response.error_for_status().map_err(storage_error)
+    }
+
+    pub async fn copy_to(&self, key: &str, expected: u64, destination: &Path) -> Result<()> {
+        let mut file = tokio::fs::File::create(destination)
+            .await
+            .map_err(|error| Error::internal("temporary download", error))?;
+        let mut stream = self.get(key, None).await?.bytes_stream();
+        let mut length = 0;
+        while let Some(chunk) = stream.next().await {
+            let chunk = chunk.map_err(storage_error)?;
+            length += chunk.len() as u64;
+            if length > expected {
+                return Err(Error::internal("temporary download", "unexpected length"));
+            }
+            file.write_all(&chunk)
+                .await
+                .map_err(|error| Error::internal("temporary download", error))?;
+        }
+        if length != expected {
+            return Err(Error::internal("temporary download", "incomplete download"));
+        }
+        file.flush()
+            .await
+            .map_err(|error| Error::internal("temporary download", error))
     }
 
     fn request(&self, method: Method, key: &str, hash: &str) -> Result<RequestBuilder> {

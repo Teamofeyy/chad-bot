@@ -67,6 +67,25 @@ save({
   preview: true,
   origin: 'import',
 }, '/demo/exercises.docx');
+save({
+  ...fileCard('demo-pptx', 'linguistics', 'Лекция 2. Знаковая природа языка',
+    { name: 'Знаки и символы.pptx', size: 10_723 }, true),
+  preview: true,
+  origin: 'import',
+}, '/demo/slides.pptx');
+
+export function documentSource(id: string, admin: boolean) {
+  const entry = entries.get(id);
+  if (!entry || (!entry.card.published && !(admin && isAdmin))) {
+    throw new Error('Материал сейчас недоступен.');
+  }
+  if (id === 'demo-docx') return '/demo/exercises.pdf';
+  if (id === 'demo-pptx') return '/demo/slides.pdf';
+  if (entry.card.format === 'PDF') {
+    return typeof entry.source === 'string' ? entry.source : URL.createObjectURL(entry.source);
+  }
+  throw new Error('Материал сейчас недоступен.');
+}
 
 export async function upload(path: UploadPath, subject: string, topic: string, file: File, key: string, onProgress: (progress: number) => void) {
   if (path === '/materials' && !isAdmin) throw new Error('Доступ только для администратора.');

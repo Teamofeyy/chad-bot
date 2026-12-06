@@ -10,7 +10,8 @@ RUN pnpm build \
     && ! grep -Eq '@(apply|theme|custom-variant|variant)[[:space:]]' out/_next/static/chunks/*.css \
     && test -s out/assets/dstu-emblem.png \
     && test -s out/assets/books-regular.svg \
-    && test -s out/assets/golos-text-cyrillic.woff2
+    && test -s out/assets/golos-text-cyrillic.woff2 \
+    && test -s out/pdfjs/*/pdf.worker.mjs
 
 FROM rust:1.99.0-bookworm AS backend
 WORKDIR /app
@@ -26,7 +27,7 @@ RUN cargo build --locked --release
 FROM debian:bookworm-slim
 COPY --from=backend /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/
 RUN sed -i 's|http://deb.debian.org|https://deb.debian.org|g' /etc/apt/sources.list.d/debian.sources \
-    && apt-get update && apt-get install -y --no-install-recommends ca-certificates curl fonts-dejavu-core libpq5 poppler-utils \
+    && apt-get update && apt-get install -y --no-install-recommends ca-certificates curl fonts-dejavu-core fonts-liberation libpq5 libreoffice-impress libreoffice-writer poppler-utils \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 COPY --from=backend /app/target/release/linguistics-mini-app /usr/local/bin/

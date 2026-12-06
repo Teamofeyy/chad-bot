@@ -23,6 +23,7 @@
             nodejs_24
             pnpm
             poppler-utils
+            libreoffice
           ];
         };
       }

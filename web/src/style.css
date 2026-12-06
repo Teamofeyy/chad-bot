@@ -248,14 +248,27 @@
     overflow-wrap: anywhere;
   }
   .reader p + p { @apply mt-4; }
-  .document-preview { @apply grid justify-items-start gap-3; }
-  .preview-fragment { @apply grid w-full min-w-0 gap-2.5; }
-  .preview-toolbar { @apply flex min-h-11 flex-wrap items-center justify-between gap-2; }
-  .preview-toolbar h2 { @apply text-base font-semibold; }
-  .preview-image { @apply overflow-auto rounded-sm border border-line; }
-  .preview-image img { @apply w-full; }
-  .preview-image[data-zoomed="true"] img { width: 200%; max-width: none; }
-  .preview-error { @apply grid justify-items-start gap-2; }
+  .content[data-document] { padding-block-start: max(.5rem, var(--safe-block-start)); }
+  .content[data-document] .back { @apply mt-0 mb-1; }
+  .document-heading { @apply mb-3 flex flex-wrap items-center justify-between gap-2; }
+  .document-heading .heading { @apply mb-0; }
+  .document-heading h1 { @apply text-xl sm:text-2xl; }
+  .full-reader { @apply grid gap-2; }
+  .reader-controls { @apply flex flex-wrap items-center gap-0.5 sm:gap-1; }
+  .reader-control { @apply size-11 shrink-0 p-0; }
+  .reader-page { @apply flex items-center gap-0.5 text-sm tabular-nums; }
+  .reader-page input, .reader-search input {
+    @apply min-h-11 min-w-0 rounded-lg border border-line bg-surface px-2 text-base text-ink;
+  }
+  .reader-page input { @apply w-9 px-1 text-center sm:w-12; }
+  .reader-search { @apply grid grid-cols-[minmax(0,1fr)_auto] items-center gap-2; }
+  .reader-frame {
+    @apply relative rounded-lg border border-line bg-surface;
+    height: clamp(18rem, 61dvh, 60rem);
+  }
+  .reader-frame[data-ready="false"] { height: 1px; border: 0; overflow: hidden; }
+  .reader-viewport { @apply absolute inset-0 overflow-auto overscroll-contain; }
+  .reader-viewport .pdfViewer { --viewer-container-height: 60vh; }
   .prose { @apply max-w-[70ch]; }
   .prose > p, .prose details p { @apply mb-3 last:mb-0; }
   .prose details + details { @apply border-t border-line; }

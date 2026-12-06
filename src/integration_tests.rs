@@ -105,6 +105,89 @@ async fn check_pdf_preview(api: &Router, student: &str, admin: &str) {
         pages.push(jpeg);
     }
     assert_ne!(pages[0], pages[1]);
+    let response = request(
+        api,
+        Request::get(format!("/api/materials/{id}/document"))
+            .header(header::AUTHORIZATION, student)
+            .header(header::RANGE, "bytes=0-4"),
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::PARTIAL_CONTENT);
+    assert_eq!(to_bytes(response.into_body(), 5).await.unwrap(), "%PDF-");
+}
+
+async fn check_office_reader(api: &Router, student: &str, admin: &str) {
+    for (name, contents) in [
+        (
+            "exercises.docx",
+            include_bytes!("../web/public/demo/exercises.docx").as_slice(),
+        ),
+        (
+            "slides.pptx",
+            include_bytes!("../web/public/demo/slides.pptx").as_slice(),
+        ),
+    ] {
+        let id = Uuid::new_v4();
+        response_json(
+            request(
+                api,
+                Request::post("/api/materials?subject=teamwork&topic=Reader")
+                    .header(header::AUTHORIZATION, admin)
+                    .header("idempotency-key", id.to_string())
+                    .header("x-file-name", name),
+                Body::from(Bytes::from_static(contents)),
+            )
+            .await,
+        )
+        .await;
+        let url = format!("/api/materials/{id}/document");
+        let document = request(
+            api,
+            Request::get(&url).header(header::AUTHORIZATION, student),
+            Body::empty(),
+        )
+        .await;
+        assert_eq!(document.status(), StatusCode::OK, "{name}");
+        assert_eq!(document.headers()[header::CONTENT_TYPE], "application/pdf");
+        assert_eq!(document.headers()[header::ACCEPT_RANGES], "bytes");
+        let document = to_bytes(document.into_body(), 500_000).await.unwrap();
+        assert!(document.starts_with(b"%PDF-"));
+        let range = request(
+            api,
+            Request::get(&url)
+                .header(header::AUTHORIZATION, student)
+                .header(header::RANGE, "bytes=-12"),
+            Body::empty(),
+        )
+        .await;
+        assert_eq!(range.status(), StatusCode::PARTIAL_CONTENT);
+        assert_eq!(
+            to_bytes(range.into_body(), 12).await.unwrap(),
+            document.slice(document.len() - 12..)
+        );
+        set_publication(api, id, admin, false).await;
+        assert_eq!(
+            request(
+                api,
+                Request::get(&url).header(header::AUTHORIZATION, student),
+                Body::empty()
+            )
+            .await
+            .status(),
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            request(
+                api,
+                Request::get(format!("{url}?admin=true")).header(header::AUTHORIZATION, admin),
+                Body::empty()
+            )
+            .await
+            .status(),
+            StatusCode::OK
+        );
+    }
 }
 
 async fn check_admin_roles(api: &Router, owner: &str, delegate: &str, file: Uuid) {
@@ -276,6 +359,7 @@ async fn proposal_delivery_publication_and_download() {
         bot_url: "https://t.me/fixture_bot".into(),
         uploads: Semaphore::new(1),
         previews: Previews::default(),
+        documents: Documents::default(),
         web: PathBuf::from("web/out"),
     }));
     let student = telegram_header(100);
@@ -498,6 +582,7 @@ async fn proposal_delivery_publication_and_download() {
         "Начало & текст\n\nВторой абзац"
     );
     check_pdf_preview(&api, &student, &admin).await;
+    check_office_reader(&api, &student, &admin).await;
     let link = response_json(
         request(
             &api,

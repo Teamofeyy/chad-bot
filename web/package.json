@@ -3,13 +3,14 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "next dev --hostname 127.0.0.1 --port 5173",
-    "demo": "NEXT_PUBLIC_LOCAL_PREVIEW=1 next dev --hostname 127.0.0.1 --port 5173",
-    "build": "next build",
+    "dev": "node src/prepare-pdfjs.mjs && next dev --hostname 127.0.0.1 --port 5173",
+    "demo": "node src/prepare-pdfjs.mjs && NEXT_PUBLIC_LOCAL_PREVIEW=1 next dev --hostname 127.0.0.1 --port 5173",
+    "build": "node src/prepare-pdfjs.mjs && next build",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
     "next": "16.5.0",
+    "pdfjs-dist": "6.5.438",
     "react": "19.3.0",
     "react-dom": "19.3.0"
   },

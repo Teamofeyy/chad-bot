@@ -11,14 +11,8 @@ use std::{
 };
 
 use axum::{body::Bytes, http::StatusCode};
-use futures_util::StreamExt;
 use quick_xml::{events::Event, name::ResolveResult, reader::NsReader};
-use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
-    process::Command,
-    sync::Semaphore,
-    time::timeout,
-};
+use tokio::{io::AsyncReadExt, process::Command, sync::Semaphore, time::timeout};
 use uuid::Uuid;
 use zip::ZipArchive;
 
@@ -108,28 +102,7 @@ impl Previews {
 async fn make_fragment(storage: &Storage, file: &Material, kind: Kind) -> Result<Fragment> {
     let temp = tempfile::tempdir().map_err(|error| Error::internal("preview directory", error))?;
     let input = temp.path().join("original");
-    let mut output = tokio::fs::File::create(&input)
-        .await
-        .map_err(|error| Error::internal("preview input", error))?;
-    let mut data = storage.get(&file.object_key, None).await?.bytes_stream();
-    let mut length = 0u64;
-    while let Some(chunk) = data.next().await {
-        let chunk =
-            chunk.map_err(|error| Error::internal("preview download", error.without_url()))?;
-        length += chunk.len() as u64;
-        if length > file.size {
-            return Err(Error::internal("preview download", "unexpected length"));
-        }
-        output
-            .write_all(&chunk)
-            .await
-            .map_err(|error| Error::internal("preview input", error))?;
-    }
-    output
-        .flush()
-        .await
-        .map_err(|error| Error::internal("preview input", error))?;
-    drop(output);
+    storage.copy_to(&file.object_key, file.size, &input).await?;
 
     match kind {
         Kind::Pdf(page) => pdf_page(temp.path(), &input, page)
