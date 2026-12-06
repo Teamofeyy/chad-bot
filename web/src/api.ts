@@ -2,11 +2,10 @@ import type { MouseEvent } from 'react';
 import type { Field } from './types';
 
 type Insets = Record<'top' | 'bottom' | 'left' | 'right', number>;
-type TelegramEvent = 'safeAreaChanged' | 'contentSafeAreaChanged' | 'themeChanged' | 'viewportChanged';
+type TelegramEvent = 'safeAreaChanged' | 'contentSafeAreaChanged' | 'viewportChanged';
 
 export interface TelegramWebApp {
   initData: string;
-  colorScheme?: 'light' | 'dark';
   viewportHeight?: number;
   viewportStableHeight?: number;
   ready(): void;
@@ -73,7 +72,7 @@ export function errorMessage(error: unknown, fallback: string) {
 function responseError(payload: unknown, status: number, fallback: string) {
   const error = payload && typeof payload === 'object' ? payload : {};
   const message = 'message' in error && typeof error.message === 'string' ? error.message : fallback;
-  const field = 'field' in error && (error.field === 'subject' || error.field === 'topic' || error.field === 'file')
+  const field = 'field' in error && (error.field === 'subject' || error.field === 'topic' || error.field === 'text' || error.field === 'file')
     ? error.field : undefined;
   return new ApiError(message, status, field);
 }
@@ -96,9 +95,9 @@ export async function json<T>(path: string, options?: RequestInit): Promise<T> {
   return (await api(path, options)).json();
 }
 
-export async function upload(path: UploadPath, subject: string, topic: string, file: File, key: string, onProgress: (progress: number) => void): Promise<void> {
+export async function upload(path: UploadPath, subject: string, topic: string, file: File, note: string, key: string, onProgress: (progress: number) => void): Promise<void> {
   if (localPreview) {
-    await (await import('./preview')).upload(path, subject, topic, file, key, onProgress);
+    await (await import('./preview')).upload(path, subject, topic, file, note, key, onProgress);
     return;
   }
   return new Promise((resolve, reject) => {
@@ -107,7 +106,15 @@ export async function upload(path: UploadPath, subject: string, topic: string, f
     xhr.setRequestHeader('Authorization', `tma ${getTelegram()?.initData ?? ''}`);
     xhr.setRequestHeader('X-File-Name', encodeURIComponent(file.name));
     xhr.setRequestHeader('Idempotency-Key', key);
-    xhr.setRequestHeader('Content-Type', 'application/octet-stream');
+    let body: File | FormData = file;
+    if (note) {
+      body = new FormData();
+      // A file part preserves the student's line breaks during multipart encoding.
+      body.append('text', new Blob([note], { type: 'text/plain;charset=utf-8' }), 'text.txt');
+      body.append('file', file);
+    } else {
+      xhr.setRequestHeader('Content-Type', 'application/octet-stream');
+    }
     xhr.upload.onprogress = (event) => {
       if (event.lengthComputable && event.total > 0) onProgress(Math.floor(event.loaded / event.total * 100));
     };
@@ -123,7 +130,7 @@ export async function upload(path: UploadPath, subject: string, topic: string, f
     };
     xhr.onerror = () => reject(new Error(failed));
     xhr.onabort = () => reject(new Error(failed));
-    xhr.send(file);
+    xhr.send(body);
   });
 }
 

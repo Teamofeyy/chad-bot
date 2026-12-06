@@ -5,12 +5,21 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      target:
+        description: Deployment target
+        type: choice
+        required: true
+        default: staging
+        options:
+          - staging
+          - production
 
 permissions:
   contents: read
 
 concurrency:
-  group: release-${{ github.ref }}
+  group: ${{ inputs.target == 'staging' && 'release-staging' || format('release-{0}', github.ref) }}
   cancel-in-progress: false
 
 defaults:
@@ -69,15 +78,19 @@ jobs:
           TELEGRAM_ADMIN_ID: '42'
         run: |
           bash -n deploy/debian/install.sh
+          bash -n deploy/staging/deploy.sh
+          bash -n deploy/staging/seed.sh
+          bash -n deploy/staging/enable-edge.sh
           bash deploy/test-deploy.sh
           docker compose -f deploy/compose.yaml config --quiet
+          docker compose -p chad-bot-staging -f deploy/staging/compose.yaml config --quiet
           docker compose -f deploy/compose.yaml run --rm --no-deps caddy caddy validate --config /etc/caddy/Caddyfile
           docker compose up -d --wait --wait-timeout 90
           curl -fsS --retry 20 --retry-all-errors --retry-delay 2 --max-time 5 http://127.0.0.1:9000/health/ready
           cargo +1.99.0 test --locked proposal_delivery_publication_and_download -- --ignored
 
   image:
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' || (github.event_name == 'workflow_dispatch' && inputs.target == 'staging')
     needs: checks
     runs-on: ubuntu-24.04
     timeout-minutes: 25
@@ -116,7 +129,7 @@ jobs:
           context: .
           platforms: linux/amd64
           push: true
-          tags: ${{ steps.registry.outputs.image }}:${{ github.sha }}
+          tags: ${{ steps.registry.outputs.image }}:${{ inputs.target == 'staging' && 'staging-' || '' }}${{ github.sha }}
           cache-from: type=gha,scope=chad-bot-release-amd64
           cache-to: type=gha,scope=chad-bot-release-amd64,mode=max,ignore-error=true
       - name: Verify the release image serves static assets
@@ -134,7 +147,7 @@ jobs:
     needs: image
     runs-on: ubuntu-24.04
     timeout-minutes: 25
-    environment: production
+    environment: ${{ inputs.target == 'staging' && 'staging' || 'production' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -148,13 +161,24 @@ jobs:
           VPS_PORT: ${{ vars.VPS_PORT || '22' }}
           VPS_SSH_PRIVATE_KEY: ${{ secrets.VPS_SSH_PRIVATE_KEY }}
           VPS_KNOWN_HOSTS: ${{ secrets.VPS_KNOWN_HOSTS }}
+          TARGET: ${{ inputs.target || 'production' }}
           PUBLIC_URL: ${{ vars.PUBLIC_URL }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_BOT_USERNAME: ${{ vars.TELEGRAM_BOT_USERNAME }}
           TELEGRAM_ADMIN_ID: ${{ vars.TELEGRAM_ADMIN_ID }}
+          STAGING_PUBLIC_URL: ${{ vars.STAGING_PUBLIC_URL }}
+          STAGING_BOT_TOKEN: ${{ secrets.STAGING_BOT_TOKEN }}
+          STAGING_BOT_USERNAME: ${{ vars.STAGING_BOT_USERNAME }}
+          STAGING_ADMIN_ID: ${{ vars.STAGING_ADMIN_ID }}
         run: |
           : "${VPS_HOST:?Set VPS_HOST}" "${APP_IMAGE:?Missing release image}"
           : "${VPS_SSH_PRIVATE_KEY:?Set VPS_SSH_PRIVATE_KEY}" "${VPS_KNOWN_HOSTS:?Set VPS_KNOWN_HOSTS}"
+          if [[ "$TARGET" == staging ]]; then
+            PUBLIC_URL=${STAGING_PUBLIC_URL:?Set STAGING_PUBLIC_URL}
+            TELEGRAM_BOT_TOKEN=${STAGING_BOT_TOKEN:?Set STAGING_BOT_TOKEN}
+            TELEGRAM_BOT_USERNAME=${STAGING_BOT_USERNAME:?Set STAGING_BOT_USERNAME}
+            TELEGRAM_ADMIN_ID=${STAGING_ADMIN_ID:?Set STAGING_ADMIN_ID}
+          fi
           if [[ ! "$PUBLIC_URL" =~ ^https://[a-zA-Z0-9][a-zA-Z0-9.-]*\.[a-zA-Z0-9-]+$ ||
                 ! "$TELEGRAM_BOT_TOKEN" =~ ^[0-9]+:[a-zA-Z0-9_-]+$ ||
                 ! "$TELEGRAM_BOT_USERNAME" =~ ^[a-zA-Z0-9_]+$ ||
@@ -162,31 +186,54 @@ jobs:
             echo 'Check PUBLIC_URL, TELEGRAM_BOT_TOKEN, TELEGRAM_BOT_USERNAME and TELEGRAM_ADMIN_ID.' >&2
             exit 1
           fi
+          bot_api() {
+            printf 'url = "https://api.telegram.org/bot%s/%s"\n' "$TELEGRAM_BOT_TOKEN" "$1" |
+              curl --fail --silent --retry 2 --max-time 15 --config -
+          }
+          if [[ "$TARGET" == staging ]]; then
+            if ! bot_api getMe | jq -e --arg user "$TELEGRAM_BOT_USERNAME" \
+                '.ok and ((.result.username | ascii_downcase) == ($user | ascii_downcase))' >/dev/null; then
+              echo 'Staging Bot API did not confirm the configured username.' >&2
+              exit 1
+            fi
+          fi
           umask 077
           printf '%s\n' "$VPS_SSH_PRIVATE_KEY" > "$RUNNER_TEMP/deploy_key"
           printf '%s\n' "$VPS_KNOWN_HOSTS" > "$RUNNER_TEMP/known_hosts"
           bundle=$(mktemp -d)
-          cp -R deploy/{compose.yaml,Caddyfile,deploy.sh,debian} "$bundle/"
+          cp -R deploy/{compose.yaml,compose.edge.yaml,Caddyfile,deploy.sh,debian,staging} "$bundle/"
+          printf '%s\n' "$TARGET" > "$bundle/target"
           printf 'APP_IMAGE=%s\nPUBLIC_URL=%s\nTELEGRAM_BOT_TOKEN=%s\nTELEGRAM_BOT_USERNAME=%s\nTELEGRAM_ADMIN_ID=%s\n' \
             "$APP_IMAGE" "$PUBLIC_URL" "$TELEGRAM_BOT_TOKEN" "$TELEGRAM_BOT_USERNAME" "$TELEGRAM_ADMIN_ID" > "$bundle/image.env"
           : > "$bundle/registry-auth"
           if [[ -n "$DOCKERHUB_PULL_TOKEN" ]]; then
             printf '%s\n%s\n' "$DOCKERHUB_USERNAME" "$DOCKERHUB_PULL_TOKEN" > "$bundle/registry-auth"
           fi
-          tar -C "$bundle" -cf - compose.yaml Caddyfile deploy.sh image.env debian registry-auth |
+          tar -C "$bundle" -cf - compose.yaml compose.edge.yaml Caddyfile deploy.sh image.env debian registry-auth staging target |
             ssh -T -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes \
               -o ConnectTimeout=15 -o ServerAliveInterval=15 \
               -o "UserKnownHostsFile=$RUNNER_TEMP/known_hosts" -i "$RUNNER_TEMP/deploy_key" \
               -p "$VPS_PORT" -l root -- "$VPS_HOST" '
                 set -eu
                 umask 077
-                root="$HOME/chad-bot"
-                install -d -m 700 "$root"
                 scratch=$(mktemp -d)
                 trap "rm -rf -- \"\$scratch\"" EXIT
                 tar -xf - -C "$scratch"
-                bash "$scratch/debian/install.sh"
                 export PATH="/nix/var/nix/profiles/chad-bot/bin:$PATH"
+                target=$(cat "$scratch/target")
+                case "$target" in
+                  staging)
+                    root="$HOME/chad-bot-staging"
+                    entry=staging/deploy.sh
+                    ;;
+                  production)
+                    root="$HOME/chad-bot"
+                    entry=deploy.sh
+                    bash "$scratch/debian/install.sh"
+                    ;;
+                  *) exit 1 ;;
+                esac
+                install -d -m 700 "$root"
                 if test -s "$scratch/registry-auth"; then
                   export DOCKER_CONFIG="$scratch/docker-config"
                   {
@@ -195,6 +242,22 @@ jobs:
                   } < "$scratch/registry-auth"
                 fi
                 release=$(mktemp -d "$root/release.XXXXXXXX")
-                mv "$scratch/compose.yaml" "$scratch/Caddyfile" "$scratch/deploy.sh" "$scratch/image.env" "$release/"
-                bash "$release/deploy.sh"
+                mv "$scratch/compose.yaml" "$scratch/compose.edge.yaml" "$scratch/Caddyfile" "$scratch/deploy.sh" "$scratch/image.env" "$scratch/staging" "$release/"
+                bash "$release/$entry"
+                if test "$target" = staging; then
+                  bash "$release/staging/enable-edge.sh"
+                fi
               '
+          if [[ "$TARGET" == staging ]]; then
+            [[ $(curl -fsS --retry 6 --retry-all-errors --retry-delay 4 --max-time 10 "$PUBLIC_URL/health") == ok ]]
+            for attempt in 1 2 3 4 5; do
+              if bot_api getChatMenuButton | jq -e --arg url "$PUBLIC_URL" \
+                  '.ok and .result.type == "web_app" and (.result.web_app.url | rtrimstr("/")) == $url' >/dev/null; then
+                echo "Staging bot menu points to $PUBLIC_URL"
+                exit 0
+              fi
+              sleep 3
+            done
+            echo 'Staging Bot API did not return the configured menu URL.' >&2
+            exit 1
+          fi

@@ -144,7 +144,34 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
                 Err(format!("Не импортировано файлов: {failed}").into())
             };
         }
-        _ => return Err("Usage: linguistics-mini-app [import MANIFEST.tsv]".into()),
+        [command] if command == "prepare-documents" => {
+            let documents = Documents::default();
+            let mut failed = 0;
+            for file in db
+                .catalog(false)
+                .await?
+                .iter()
+                .filter(|file| Documents::supports(file))
+            {
+                match documents.prepare(&storage, file).await {
+                    Ok(()) => println!("Готов: {}", file.filename),
+                    Err(error) => {
+                        eprintln!("Не удалось подготовить {}: {error}", file.filename);
+                        failed += 1;
+                    }
+                }
+            }
+            return if failed == 0 {
+                Ok(())
+            } else {
+                Err(format!("Не подготовлено документов: {failed}").into())
+            };
+        }
+        _ => {
+            return Err(
+                "Usage: linguistics-mini-app [import MANIFEST.tsv | prepare-documents]".into(),
+            );
+        }
     }
     let bot = Bot::new(client, bot_token.clone(), admin_id, base.clone());
     let web = env::var("WEB_DIST").unwrap_or_else(|_| "web/out".into());
@@ -205,6 +232,7 @@ fn routes(app: AppState) -> Router {
         )
         .route("/api/materials/{id}/link", put(download_link))
         .route("/api/materials/{id}/text", get(read_text))
+        .route("/api/materials/{id}/note", get(read_note))
         .route("/api/materials/{id}/preview", get(document_preview))
         .route("/api/materials/{id}/document", get(read_document))
         .route("/download/{id}", get(download))
@@ -299,7 +327,11 @@ async fn static_file(
 }
 
 async fn config(State(app): State<AppState>) -> Json<Value> {
-    Json(json!({ "botUrl": app.bot_url, "maxUploadBytes": files::MAX_BYTES }))
+    Json(json!({
+        "botUrl": app.bot_url,
+        "maxUploadBytes": files::MAX_BYTES,
+        "maxNoteBytes": files::MAX_NOTE_BYTES,
+    }))
 }
 
 async fn me(State(app): State<AppState>, headers: HeaderMap) -> Result<Json<Value>> {
@@ -425,8 +457,13 @@ async fn store_upload(
             "Сейчас идут другие загрузки. Повтори попытку.",
         )
     })?;
-    let upload = files::receive(&headers, body).await?;
+    let (upload, note) = if proposal {
+        files::receive_proposal(&headers, body).await?
+    } else {
+        (files::receive(&headers, body).await?, None)
+    };
     let existing = app.db.find(id).await?;
+    let first_upload = existing.is_none();
     let material = match existing {
         Some(existing) => existing,
         None => {
@@ -444,6 +481,7 @@ async fn store_upload(
                     subject,
                     topic_title: title.to_owned(),
                     filename: upload.name.clone(),
+                    note: note.clone(),
                     format: upload.format.into(),
                     size: upload.size,
                     sha256: upload.sha256.clone(),
@@ -463,6 +501,7 @@ async fn store_upload(
     if material.owner_id != user.id
         || material.sha256 != upload.sha256
         || material.filename != upload.name
+        || material.note != note
         || material.topic_title != title
         || material.subject_id != input.subject
         || material.proposal != proposal
@@ -471,6 +510,19 @@ async fn store_upload(
             StatusCode::CONFLICT,
             "Данные отправки изменились. Начни новую отправку.",
         ));
+    }
+    if first_upload
+        && Documents::supports(&material)
+        && let Some(slot) = app.documents.reserve_background()
+    {
+        let app = app.clone();
+        let file = material.clone();
+        tokio::spawn(async move {
+            let _slot = slot;
+            if let Err(error) = app.documents.prepare(&app.storage, &file).await {
+                eprintln!("Document preparation {}: {error}", file.id);
+            }
+        });
     }
     if proposal && material.telegram_message_id.is_none() {
         // Finish the Telegram call even if the browser leaves after the file was saved.
@@ -687,6 +739,24 @@ async fn read_text(
     serve_file(&app, material, false, None).await
 }
 
+async fn read_note(
+    State(app): State<AppState>,
+    Path(id): Path<Uuid>,
+    Query(query): Query<LinkRequest>,
+    headers: HeaderMap,
+) -> Result<Response> {
+    if query.admin {
+        app.admin(&headers).await?;
+    } else {
+        app.auth.user(&headers)?;
+    }
+    let note = find_visible(&app, id, query.admin)
+        .await?
+        .note
+        .ok_or_else(Error::missing)?;
+    Ok(([(header::CACHE_CONTROL, "private, no-store")], note).into_response())
+}
+
 async fn read_document(
     State(app): State<AppState>,
     Path(id): Path<Uuid>,
@@ -705,7 +775,8 @@ async fn read_document(
     if file.format == "PDF" {
         return serve_file(&app, file, false, range).await;
     }
-    app.documents.serve(&app.storage, &file, range).await
+    let stored = app.documents.get(&app.storage, &file, range).await?;
+    stored_file_response(stored, "PDF", None)
 }
 
 async fn find_visible(app: &App, id: Uuid, privileged: bool) -> Result<Material> {
@@ -723,9 +794,21 @@ async fn serve_file(
     range: Option<&str>,
 ) -> Result<Response> {
     let stored = app.storage.get(&material.object_key, range).await?;
+    stored_file_response(
+        stored,
+        &material.format,
+        attachment.then_some(material.filename.as_str()),
+    )
+}
+
+fn stored_file_response(
+    stored: reqwest::Response,
+    format: &str,
+    filename: Option<&str>,
+) -> Result<Response> {
     let mut response = Response::builder()
         .status(stored.status())
-        .header(header::CONTENT_TYPE, media_type(&material.format))
+        .header(header::CONTENT_TYPE, media_type(format))
         .header(header::CACHE_CONTROL, "private, no-store")
         .header(
             header::HeaderName::from_static("x-content-type-options"),
@@ -740,9 +823,9 @@ async fn serve_file(
             response = response.header(key, value);
         }
     }
-    if attachment {
-        let fallback = format!("material.{}", material.format.to_ascii_lowercase());
-        let filename = utf8_percent_encode(&material.filename, NON_ALPHANUMERIC);
+    if let Some(filename) = filename {
+        let fallback = format!("material.{}", format.to_ascii_lowercase());
+        let filename = utf8_percent_encode(filename, NON_ALPHANUMERIC);
         let disposition =
             format!("attachment; filename=\"{fallback}\"; filename*=UTF-8''{filename}");
         response = response

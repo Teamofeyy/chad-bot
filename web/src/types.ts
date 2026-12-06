@@ -20,11 +20,13 @@ export interface FileCard {
   ever_published: boolean | null;
   origin: MaterialOrigin;
   preview?: boolean;
+  has_note?: boolean;
 }
 
 export interface AppConfig {
   botUrl?: string;
   maxUploadBytes: number;
+  maxNoteBytes?: number;
 }
 
 export interface AppProfile {
@@ -37,7 +39,7 @@ export interface AdminMembers {
   members: string[];
 }
 
-export type Field = 'subject' | 'topic' | 'file';
+export type Field = 'subject' | 'topic' | 'text' | 'file';
 export type GuideLink = [label: string, url: string];
 
 export interface GuideCard {

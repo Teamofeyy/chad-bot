@@ -11,6 +11,13 @@ import 'pdfjs-dist/legacy/web/pdf_viewer.css';
 
 type View = { status: 'loading' | 'failed' } | { status: 'ready'; pages: number };
 
+export async function loadReader() {
+  const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
+  // The legacy viewer reads the global installed by the core module.
+  const viewer = await import('pdfjs-dist/legacy/web/pdf_viewer.mjs');
+  return { pdfjs, viewer };
+}
+
 export function DocumentReader({ file, admin = false }: { file: FileCard; admin?: boolean }) {
   const [view, setView] = useState<View>({ status: 'loading' });
   const [page, setPage] = useState(1);
@@ -32,8 +39,7 @@ export function DocumentReader({ file, admin = false }: { file: FileCard; admin?
     let objectUrl: string | undefined;
     async function open() {
       try {
-        const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
-        const { EventBus, FindState, PDFViewer, PDFLinkService, PDFFindController } = await import('pdfjs-dist/legacy/web/pdf_viewer.mjs');
+        const { pdfjs, viewer: { EventBus, FindState, PDFViewer, PDFLinkService, PDFFindController } } = await loadReader();
         const container = containerRef.current;
         const pages = pagesRef.current;
         if (!active || !container || !pages) return;
@@ -65,6 +71,8 @@ export function DocumentReader({ file, admin = false }: { file: FileCard; admin?
           wasmUrl: `${asset}wasm/`,
           iccUrl: `${asset}iccs/`,
           enableXfa: false,
+          disableStream: true,
+          disableAutoFetch: true,
         });
         const document = await loading.promise;
         if (!active) return;
@@ -128,7 +136,9 @@ export function DocumentReader({ file, admin = false }: { file: FileCard; admin?
 
   const unit = file.format === 'PPTX' ? 'Слайд' : 'Страница';
   return <section className="full-reader" aria-label="Читалка">
-    {view.status === 'loading' && <p className="notice loading" role="status">Открываем документ…</p>}
+    {view.status === 'loading' && <p className="notice loading" role="status">
+      {file.format === 'PDF' ? 'Открываем PDF…' : 'Готовим страницы для просмотра…'}
+    </p>}
     {view.status === 'failed' && <div className="notice notice-error">
       <p role="alert">Документ не открылся. Можно скачать оригинал.</p>
       <button className="button secondary" onClick={() => {

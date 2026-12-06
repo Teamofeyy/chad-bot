@@ -1,163 +1,115 @@
-use std::{
-    collections::VecDeque,
-    env, io,
-    process::Stdio,
-    sync::{Arc, Mutex},
-    time::Duration,
-};
+use std::{env, io, process::Stdio, sync::Arc, time::Duration};
 
-use axum::{
-    body::Body,
-    http::{StatusCode, header},
-    response::Response,
-};
+use axum::http::StatusCode;
+use sha2::{Digest, Sha256};
 use tempfile::TempDir;
 use tokio::{
     fs,
-    io::{AsyncReadExt, AsyncSeekExt},
     process::Command,
-    sync::Semaphore,
+    sync::{Mutex, OwnedSemaphorePermit, Semaphore},
     time::timeout,
 };
-use tokio_util::io::ReaderStream;
 use url::Url;
-use uuid::Uuid;
 
 use crate::{
+    auth::hex,
     db::Material,
     error::{Error, Result},
     files::MAX_BYTES,
     storage::Storage,
 };
 
-const CACHE_BYTES: u64 = 300_000_000;
-const CACHE_ENTRIES: usize = 8;
+const CONVERSION_TIMEOUT: Duration = Duration::from_secs(180);
+const PREPARATION_TIMEOUT: Duration = Duration::from_secs(240);
 
 pub struct Documents {
-    cache: Mutex<VecDeque<(Uuid, Arc<Converted>)>>,
-    converter: Semaphore,
+    converter: Mutex<()>,
+    background: Arc<Semaphore>,
 }
 
 impl Default for Documents {
     fn default() -> Self {
         Self {
-            cache: Mutex::default(),
-            converter: Semaphore::new(1),
+            converter: Mutex::new(()),
+            background: Arc::new(Semaphore::new(2)),
         }
     }
 }
 
 impl Documents {
-    pub async fn serve(
+    pub fn supports(file: &Material) -> bool {
+        matches!(file.format.as_str(), "DOCX" | "PPTX")
+    }
+
+    pub fn reserve_background(&self) -> Option<OwnedSemaphorePermit> {
+        self.background.clone().try_acquire_owned().ok()
+    }
+
+    fn key(file: &Material) -> String {
+        format!("document-pdf-v1/{}/{}", file.id, file.sha256)
+    }
+
+    pub async fn get(
         &self,
         storage: &Storage,
         file: &Material,
         range: Option<&str>,
-    ) -> Result<Response> {
-        let cached = self
-            .cache
-            .lock()
-            .unwrap()
-            .iter()
-            .find(|(id, _)| *id == file.id)
-            .map(|(_, document)| document.clone());
-        let document = match cached {
-            Some(document) => document,
-            None => self.prepare(storage, file).await?,
-        };
-        document.serve(range).await
+    ) -> Result<reqwest::Response> {
+        if !Self::supports(file) {
+            return Err(Error::missing());
+        }
+        let key = Self::key(file);
+        if let Some(response) = storage.get_optional(&key, range).await? {
+            return Ok(response);
+        }
+        self.prepare(storage, file).await?;
+        storage.get(&key, range).await
     }
 
-    async fn prepare(&self, storage: &Storage, file: &Material) -> Result<Arc<Converted>> {
-        let _slot = self.converter.try_acquire().map_err(|_| {
-            Error::new(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "Сейчас открывается другой документ. Повтори попытку.",
-            )
-        })?;
-        let document = timeout(Duration::from_secs(60), convert(storage, file))
-            .await
-            .map_err(|_| {
-                Error::new(
-                    StatusCode::GATEWAY_TIMEOUT,
-                    "Не успели открыть документ. Повтори попытку.",
-                )
-            })??;
-        let document = Arc::new(document);
-        let mut cache = self.cache.lock().unwrap();
-        let mut used = cache.iter().map(|(_, entry)| entry.length).sum::<u64>();
-        while cache.len() >= CACHE_ENTRIES || used + document.length > CACHE_BYTES {
-            if let Some((_, entry)) = cache.pop_front() {
-                used -= entry.length;
+    pub async fn prepare(&self, storage: &Storage, file: &Material) -> Result<()> {
+        let key = Self::key(file);
+        if storage.exists(&key).await? {
+            return Ok(());
+        }
+        timeout(PREPARATION_TIMEOUT, async {
+            let _slot = self.converter.lock().await;
+            if storage.exists(&key).await? {
+                return Ok(());
             }
-        }
-        cache.push_back((file.id, document.clone()));
-        Ok(document)
-    }
-}
-
-struct Converted {
-    directory: TempDir,
-    length: u64,
-}
-
-impl Converted {
-    async fn serve(&self, range: Option<&str>) -> Result<Response> {
-        let limits = match range {
-            Some(value) => byte_range(value, self.length),
-            None => Some((0, self.length - 1)),
-        };
-        let mut response = Response::builder()
-            .header(header::CONTENT_TYPE, "application/pdf")
-            .header(header::CACHE_CONTROL, "private, no-store")
-            .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
-            .header(header::ACCEPT_RANGES, "bytes");
-        let Some((start, end)) = limits else {
-            return response
-                .status(StatusCode::RANGE_NOT_SATISFIABLE)
-                .header(header::CONTENT_RANGE, format!("bytes */{}", self.length))
-                .body(Body::empty())
-                .map_err(|error| Error::internal("document response", error));
-        };
-        let count = end - start + 1;
-        if range.is_some() {
-            response = response.status(StatusCode::PARTIAL_CONTENT).header(
-                header::CONTENT_RANGE,
-                format!("bytes {start}-{end}/{}", self.length),
-            );
-        }
-        let mut file = fs::File::open(self.directory.path().join("document.pdf"))
+            let document = timeout(CONVERSION_TIMEOUT, convert(storage, file))
+                .await
+                .map_err(|_| preparation_timeout())??;
+            let path = document.path().join("document.pdf");
+            let hash = tokio::task::spawn_blocking({
+                let path = path.clone();
+                move || {
+                    let mut digest = Sha256::new();
+                    io::copy(&mut std::fs::File::open(path)?, &mut digest)?;
+                    Ok::<_, io::Error>(hex(&digest.finalize()))
+                }
+            })
             .await
+            .map_err(|error| Error::internal("document checksum", error))?
             .map_err(converter_error)?;
-        file.seek(io::SeekFrom::Start(start))
-            .await
-            .map_err(converter_error)?;
-        response
-            .header(header::CONTENT_LENGTH, count)
-            .body(Body::from_stream(ReaderStream::new(file.take(count))))
-            .map_err(|error| Error::internal("document response", error))
+            let length = fs::metadata(&path).await.map_err(converter_error)?.len();
+            storage.put(&key, &path, length, &hash).await
+        })
+        .await
+        .map_err(|_| preparation_timeout())?
     }
 }
 
-fn byte_range(value: &str, size: u64) -> Option<(u64, u64)> {
-    let (from, to) = value.strip_prefix("bytes=")?.split_once('-')?;
-    if from.is_empty() {
-        let suffix: u64 = to.parse().ok()?;
-        return (suffix > 0).then(|| (size.saturating_sub(suffix), size - 1));
-    }
-    let start = from.parse().ok()?;
-    let end = if to.is_empty() {
-        size - 1
-    } else {
-        to.parse::<u64>().ok()?.min(size - 1)
-    };
-    (start <= end).then_some((start, end))
+fn preparation_timeout() -> Error {
+    Error::new(
+        StatusCode::GATEWAY_TIMEOUT,
+        "Не успели открыть документ. Повтори попытку.",
+    )
 }
 
-async fn convert(storage: &Storage, file: &Material) -> Result<Converted> {
-    let extension = match file.format.as_str() {
-        "DOCX" => "docx",
-        "PPTX" => "pptx",
+async fn convert(storage: &Storage, file: &Material) -> Result<TempDir> {
+    let (extension, filter) = match file.format.as_str() {
+        "DOCX" => ("docx", "writer_pdf_Export"),
+        "PPTX" => ("pptx", "impress_pdf_Export"),
         _ => return Err(Error::missing()),
     };
     let directory = tempfile::tempdir().map_err(converter_error)?;
@@ -188,13 +140,11 @@ async fn convert(storage: &Storage, file: &Material) -> Result<Converted> {
         .env("TMPDIR", directory.path())
         .env("LANG", "C.UTF-8")
         .arg(format!("-env:UserInstallation={profile_url}"))
-        .args([
-            "--headless",
-            "--norestore",
-            "--convert-to",
-            "pdf",
-            "--outdir",
-        ])
+        .args(["--headless", "--norestore", "--convert-to"])
+        .arg(format!(
+            r#"pdf:{filter}:{{"ReduceImageResolution":{{"type":"boolean","value":"true"}},"MaxImageResolution":{{"type":"long","value":"150"}},"Quality":{{"type":"long","value":"85"}}}}"#
+        ))
+        .arg("--outdir")
         .arg(directory.path())
         .arg(&input)
         .stdin(Stdio::null())
@@ -223,7 +173,7 @@ async fn convert(storage: &Storage, file: &Material) -> Result<Converted> {
     }
     fs::remove_file(input).await.map_err(converter_error)?;
     fs::remove_dir_all(profile).await.map_err(converter_error)?;
-    Ok(Converted { directory, length })
+    Ok(directory)
 }
 
 fn converter_error(error: io::Error) -> Error {

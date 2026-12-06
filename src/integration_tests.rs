@@ -12,6 +12,7 @@ use super::*;
 
 const TOKEN: &str = "123:example";
 const TEXT: &str = "Командная работа\n\nЗаметки к лекции";
+const NOTE: &str = "Первый абзац 📝\n\nВторой абзац.";
 
 fn telegram_header(id: i64) -> String {
     let user = json!({"id": id, "first_name": "Анна"}).to_string();
@@ -117,7 +118,7 @@ async fn check_pdf_preview(api: &Router, student: &str, admin: &str) {
     assert_eq!(to_bytes(response.into_body(), 5).await.unwrap(), "%PDF-");
 }
 
-async fn check_office_reader(api: &Router, student: &str, admin: &str) {
+async fn check_office_reader(app: &AppState, api: &Router, student: &str, admin: &str) {
     for (name, contents) in [
         (
             "exercises.docx",
@@ -142,6 +143,7 @@ async fn check_office_reader(api: &Router, student: &str, admin: &str) {
         )
         .await;
         let url = format!("/api/materials/{id}/document");
+        let cold = std::time::Instant::now();
         let document = request(
             api,
             Request::get(&url).header(header::AUTHORIZATION, student),
@@ -153,6 +155,11 @@ async fn check_office_reader(api: &Router, student: &str, admin: &str) {
         assert_eq!(document.headers()[header::ACCEPT_RANGES], "bytes");
         let document = to_bytes(document.into_body(), 500_000).await.unwrap();
         assert!(document.starts_with(b"%PDF-"));
+        let cold = cold.elapsed();
+        let material = app.db.find(id).await.unwrap().unwrap();
+        let key = format!("document-pdf-v1/{id}/{}", material.sha256);
+        assert!(app.storage.exists(&key).await.unwrap());
+        let warm = std::time::Instant::now();
         let range = request(
             api,
             Request::get(&url)
@@ -166,6 +173,7 @@ async fn check_office_reader(api: &Router, student: &str, admin: &str) {
             to_bytes(range.into_body(), 12).await.unwrap(),
             document.slice(document.len() - 12..)
         );
+        eprintln!("{name}: cold {cold:?}, prepared range {:?}", warm.elapsed());
         set_publication(api, id, admin, false).await;
         assert_eq!(
             request(
@@ -350,7 +358,7 @@ async fn proposal_delivery_publication_and_download() {
     let base = Url::parse("https://mini.example.org/").unwrap();
     let mut bot = Bot::new(client, TOKEN.into(), 42, base.clone());
     bot.test_api = Some(test_api);
-    let api = routes(Arc::new(App {
+    let app = Arc::new(App {
         auth: Auth::new(TOKEN, 42),
         bot,
         db,
@@ -361,19 +369,64 @@ async fn proposal_delivery_publication_and_download() {
         previews: Previews::default(),
         documents: Documents::default(),
         web: PathBuf::from("web/out"),
-    }));
+    });
+    let api = routes(app.clone());
     let student = telegram_header(100);
     let other_student = telegram_header(101);
     let admin = telegram_header(42);
     let id = Uuid::new_v4();
     let filename = "%D0%9B%D0%B5%D0%BA%D1%86%D0%B8%D1%8F.txt";
     for _ in 0..2 {
-        let data =
-            response_json(proposal(&api, id, &student, filename, Body::from(TEXT)).await).await;
+        let body = format!(
+            "--fixture\r\nContent-Disposition: form-data; name=\"text\"; filename=\"text.txt\"\r\n\r\n{NOTE}\r\n\
+             --fixture\r\nContent-Disposition: form-data; name=\"file\"; filename=\"lecture.txt\"\r\n\r\n{TEXT}\r\n--fixture--\r\n"
+        );
+        let data = response_json(
+            request(
+                &api,
+                Request::post("/api/proposals?subject=teamwork&topic=Integration+topic")
+                    .header(header::AUTHORIZATION, &student)
+                    .header(
+                        header::CONTENT_TYPE,
+                        "multipart/form-data; boundary=fixture",
+                    )
+                    .header("x-file-name", filename)
+                    .header("idempotency-key", id.to_string()),
+                Body::from(body),
+            )
+            .await,
+        )
+        .await;
         assert_eq!(data["id"], id.to_string());
         assert_eq!(data["published"], false);
         assert_eq!(data["ever_published"], false);
+        assert_eq!(data["has_note"], true);
     }
+    assert_eq!(
+        proposal(&api, id, &student, filename, Body::from(TEXT))
+            .await
+            .status(),
+        StatusCode::CONFLICT
+    );
+    let note_url = format!("/api/materials/{id}/note");
+    let note_request = |actor: &str, query: &str| {
+        Request::get(format!("{note_url}{query}")).header(header::AUTHORIZATION, actor)
+    };
+    assert_eq!(
+        request(&api, note_request(&student, ""), Body::empty())
+            .await
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        request(&api, note_request(&student, "?admin=true"), Body::empty())
+            .await
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    let note = request(&api, note_request(&admin, "?admin=true"), Body::empty()).await;
+    assert_eq!(note.status(), StatusCode::OK);
+    assert_eq!(to_bytes(note.into_body(), 1000).await.unwrap(), NOTE);
     let queue = response_json(
         request(
             &api,
@@ -440,6 +493,7 @@ async fn proposal_delivery_publication_and_download() {
         let upload = String::from_utf8_lossy(&calls[0].1);
         assert!(upload.contains("name=\"chat_id\"\r\n\r\n42\r\n"));
         assert!(upload.contains(TEXT));
+        assert!(upload.contains("Текст материала доступен в заявке."));
         assert!(upload.contains(&format!("proposal={id}")));
     }
     check_admin_roles(&api, &admin, &other_student, id).await;
@@ -488,6 +542,9 @@ async fn proposal_delivery_publication_and_download() {
     .await;
     assert_eq!(reader.status(), StatusCode::OK);
     assert_eq!(to_bytes(reader.into_body(), 1000).await.unwrap(), TEXT);
+    let note = request(&api, note_request(&student, ""), Body::empty()).await;
+    assert_eq!(note.status(), StatusCode::OK);
+    assert_eq!(to_bytes(note.into_body(), 1000).await.unwrap(), NOTE);
     let link = response_json(
         request(
             &api,
@@ -511,6 +568,12 @@ async fn proposal_delivery_publication_and_download() {
         &TEXT.as_bytes()[..6]
     );
     set_publication(&api, id, &admin, false).await;
+    assert_eq!(
+        request(&api, note_request(&student, ""), Body::empty())
+            .await
+            .status(),
+        StatusCode::NOT_FOUND
+    );
     assert_eq!(
         request(&api, Request::get(relative), Body::empty())
             .await
@@ -582,7 +645,7 @@ async fn proposal_delivery_publication_and_download() {
         "Начало & текст\n\nВторой абзац"
     );
     check_pdf_preview(&api, &student, &admin).await;
-    check_office_reader(&api, &student, &admin).await;
+    check_office_reader(&app, &api, &student, &admin).await;
     let link = response_json(
         request(
             &api,
@@ -737,6 +800,29 @@ async fn proposal_delivery_publication_and_download() {
                 format!("https://mini.example.org/?proposal={id}")
             );
         }
+        let started = std::time::Instant::now();
+        let reader = request(
+            &api,
+            Request::get(format!("/api/materials/{id}/document?admin=true"))
+                .header(header::AUTHORIZATION, &admin)
+                .header(header::RANGE, "bytes=0-4"),
+            Body::empty(),
+        )
+        .await;
+        assert_eq!(reader.status(), StatusCode::PARTIAL_CONTENT);
+        let pdf_size = reader.headers()[header::CONTENT_RANGE]
+            .to_str()
+            .unwrap()
+            .rsplit_once('/')
+            .unwrap()
+            .1
+            .to_owned();
+        assert_eq!(to_bytes(reader.into_body(), 5).await.unwrap(), "%PDF-");
+        eprintln!(
+            "Large PPTX: first range in {:?}, original {size} B, reader PDF {pdf_size} B",
+            started.elapsed()
+        );
+
         let link = response_json(
             request(
                 &api,

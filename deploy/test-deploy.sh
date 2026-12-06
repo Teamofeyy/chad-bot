@@ -38,3 +38,31 @@ fi
 [[ $(readlink "$temp/current") == "$temp/first" ]]
 cmp "$temp/.env" "$temp/initial.env"
 grep -Fq -- "$temp/first/compose.yaml up --detach --pull never" "$DEPLOY_TEST_LOG"
+
+fixture_home="$temp/home"
+production="$fixture_home/chad-bot/current"
+stage="$fixture_home/chad-bot-staging/release/staging"
+mkdir -p "$production" "$stage"
+cp "$directory/staging/"{deploy.sh,seed.sh,fixtures.tsv} "$stage/"
+cat > "$production/image.env" <<'ENV'
+PUBLIC_URL=https://production.example.org
+TELEGRAM_BOT_TOKEN=123:production
+TELEGRAM_BOT_USERNAME=production_bot
+ENV
+stage_config() {
+    printf 'PUBLIC_URL=%s\nTELEGRAM_BOT_TOKEN=%s\nTELEGRAM_BOT_USERNAME=staging_bot\n' "$1" "$2" > "$stage/../image.env"
+}
+stage_config https://stage.example.org 123:rotated
+if bash "$stage/deploy.sh"; then
+    echo 'Staging accepted the production bot ID.' >&2
+    exit 1
+fi
+stage_config https://production.example.org 456:stage
+if bash "$stage/deploy.sh"; then
+    echo 'Staging accepted the production hostname.' >&2
+    exit 1
+fi
+stage_config https://stage.example.org 456:stage
+bash "$stage/deploy.sh"
+[[ $(readlink "$fixture_home/chad-bot-staging/current") == "$fixture_home/chad-bot-staging/release" ]]
+grep -Fq -- '--project-name chad-bot-staging' "$DEPLOY_TEST_LOG"

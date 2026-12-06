@@ -69,8 +69,13 @@ impl Bot {
             .as_deref()
             .map(|name| format!(" (@{name})"))
             .unwrap_or_default();
+        let note = if proposal.note.is_some() {
+            "\nТекст материала доступен в заявке."
+        } else {
+            ""
+        };
         let text = format!(
-            "Новое предложение.\nПредмет: {}\nТема: {}\nОтправитель: {}{username}\nФайл: {}",
+            "Новое предложение.\nПредмет: {}\nТема: {}\nОтправитель: {}{username}\nФайл: {}{note}",
             proposal.subject, proposal.topic_title, proposal.sender_name, proposal.filename
         );
         let mut link = self.app.clone();

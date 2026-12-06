@@ -108,6 +108,7 @@ async fn import_file(
         topic_title: topic.into(),
         subject,
         filename: upload.name,
+        note: None,
         format: upload.format.into(),
         size: upload.size,
         sha256: upload.sha256,
