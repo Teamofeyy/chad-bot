@@ -202,6 +202,10 @@ jobs:
           printf '%s\n' "$VPS_KNOWN_HOSTS" > "$RUNNER_TEMP/known_hosts"
           bundle=$(mktemp -d)
           cp -R deploy/{compose.yaml,compose.edge.yaml,Caddyfile,deploy.sh,debian,staging} "$bundle/"
+          if [[ "$TARGET" == staging ]]; then
+            mkdir "$bundle/staging/fixtures"
+            cp web/public/demo/{lecture.pdf,exercises.docx,slides.pptx,exercises.txt} "$bundle/staging/fixtures/"
+          fi
           printf '%s\n' "$TARGET" > "$bundle/target"
           printf 'APP_IMAGE=%s\nPUBLIC_URL=%s\nTELEGRAM_BOT_TOKEN=%s\nTELEGRAM_BOT_USERNAME=%s\nTELEGRAM_ADMIN_ID=%s\n' \
             "$APP_IMAGE" "$PUBLIC_URL" "$TELEGRAM_BOT_TOKEN" "$TELEGRAM_BOT_USERNAME" "$TELEGRAM_ADMIN_ID" > "$bundle/image.env"

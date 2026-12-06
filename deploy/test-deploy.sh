@@ -10,6 +10,7 @@ cat > "$temp/bin/docker" <<'SH'
 case "$*" in
     *' exec -T app printenv PUBLIC_URL') echo 'https://ci.example.org';;
     *' up --detach '*) printf '%s\n' "$*" >> "$DEPLOY_TEST_LOG";;
+    *' run --rm --no-deps -T app sh '*) tar -tf - | sort > "$DEPLOY_TEST_LOG.fixtures";;
 esac
 SH
 cat > "$temp/bin/curl" <<'SH'
@@ -42,8 +43,9 @@ grep -Fq -- "$temp/first/compose.yaml up --detach --pull never" "$DEPLOY_TEST_LO
 fixture_home="$temp/home"
 production="$fixture_home/chad-bot/current"
 stage="$fixture_home/chad-bot-staging/release/staging"
-mkdir -p "$production" "$stage"
+mkdir -p "$production" "$stage/fixtures"
 cp "$directory/staging/"{deploy.sh,seed.sh,fixtures.tsv} "$stage/"
+cp "$directory/../web/public/demo/"{lecture.pdf,exercises.docx,slides.pptx,exercises.txt} "$stage/fixtures/"
 cat > "$production/image.env" <<'ENV'
 PUBLIC_URL=https://production.example.org
 TELEGRAM_BOT_TOKEN=123:production
@@ -66,3 +68,4 @@ stage_config https://stage.example.org 456:stage
 bash "$stage/deploy.sh"
 [[ $(readlink "$fixture_home/chad-bot-staging/current") == "$fixture_home/chad-bot-staging/release" ]]
 grep -Fq -- '--project-name chad-bot-staging' "$DEPLOY_TEST_LOG"
+cmp -s "$DEPLOY_TEST_LOG.fixtures" <(printf '%s\n' exercises.docx exercises.txt fixtures.tsv lecture.pdf slides.pptx)
