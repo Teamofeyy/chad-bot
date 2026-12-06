@@ -95,6 +95,10 @@ jobs:
             --metadata-file "$RUNNER_TEMP/image.json" --push .
           digest=$(jq -er '."containerimage.digest" | select(test("^sha256:[0-9a-f]{64}$"))' "$RUNNER_TEMP/image.json")
           printf 'reference=%s@%s\n' "$image" "$digest" >> "$GITHUB_OUTPUT"
+      - name: Verify the release image serves static assets
+        env:
+          RELEASE_IMAGE: ${{ steps.push.outputs.reference }}
+        run: bash deploy/test-image.sh "$RELEASE_IMAGE"
 
   deploy:
     needs: image
