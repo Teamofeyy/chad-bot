@@ -15,6 +15,10 @@ RUN pnpm build \
 FROM rust:1.99.0-bookworm AS backend
 WORKDIR /app
 COPY Cargo.toml Cargo.lock ./
+# Keep compiled dependencies reusable when only application sources change.
+RUN mkdir src && printf 'fn main() {}\n' > src/main.rs \
+    && cargo build --locked --release \
+    && cargo clean --release --package linguistics-mini-app
 COPY migrations/ migrations/
 COPY src/ src/
 RUN cargo build --locked --release
