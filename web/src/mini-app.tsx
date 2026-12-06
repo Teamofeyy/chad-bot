@@ -95,7 +95,7 @@ export default function MiniApp() {
         const telegram = getTelegram();
         const visibleHeight = viewport ? viewport.height * viewport.scale : window.innerHeight;
         const telegramReduction = (telegram?.viewportStableHeight ?? 0) - (telegram?.viewportHeight ?? 0);
-        const editing = document.activeElement?.matches('input[type="search"], input[type="text"]');
+        const editing = document.activeElement?.matches('input[type="search"], input[type="text"], textarea');
         root.toggleAttribute('data-keyboard', Boolean(editing && Math.max(window.innerHeight - visibleHeight, telegramReduction) > 100));
       });
     };
@@ -507,10 +507,13 @@ function FileForm({ subjects, preset = '', maxBytes, onDone, admin = false, visi
   const [choice, setChoice] = useState('');
   const [title, setTitle] = useState('');
   const [file, setFile] = useState<File | null>(null);
+  const [fromText, setFromText] = useState(false);
+  const [text, setText] = useState('');
   const [progress, setProgress] = useState<number | null>(null);
   const [error, setError] = useState<{ message: string; field?: Field } | null>(null);
   const [submitted, setSubmitted] = useState(false);
   const keys = useRef(new WeakMap<File, Map<string, string>>());
+  const pasted = useRef<{ text: string; topic: string; file: File } | null>(null);
   const input = useRef<HTMLInputElement>(null);
   const success = useRef<HTMLDivElement>(null);
   const topics = subjects.find((entry) => entry.id === subject)?.topics || [];
@@ -523,9 +526,10 @@ function FileForm({ subjects, preset = '', maxBytes, onDone, admin = false, visi
 
   useEffect(() => {
     if (!visible || !error?.field) return;
-    const target = error.field === 'file' ? 'choose-file' : error.field === 'topic' && choice === '__new' ? 'topic-name' : error.field;
+    const target = error.field === 'file' ? (fromText ? 'pasted-text' : 'choose-file')
+      : error.field === 'topic' && choice === '__new' ? 'topic-name' : error.field;
     document.getElementById(target)?.focus();
-  }, [error, choice, visible]);
+  }, [error, choice, fromText, visible]);
 
   useEffect(() => {
     if (submitted && visible) success.current?.querySelector('h1')?.focus({ preventScroll: true });
@@ -536,24 +540,38 @@ function FileForm({ subjects, preset = '', maxBytes, onDone, admin = false, visi
     if (busy) return;
     if (!subject) return setError({ field: 'subject', message: 'Выбери предмет.' });
     if (!topic) return setError({ field: 'topic', message: 'Выбери или укажи тему.' });
-    if (!file) return setError({ field: 'file', message: 'Прикрепи файл.' });
-    if (!/\.(pdf|pptx|docx|txt)$/i.test(file.name)) return setError({ field: 'file', message: 'Поддерживаются PDF, PPTX, DOCX и TXT.' });
-    if (file.size === 0) return setError({ field: 'file', message: 'Файл пустой. Выбери другой файл.' });
-    if (file.size > maxBytes) return setError({ field: 'file', message: `Файл больше ${sizeLabel(maxBytes)}. Выбери файл меньшего размера.` });
+    let attachment = file;
+    if (fromText) {
+      if (!text.trim()) return setError({ field: 'file', message: 'Вставь или напиши текст.' });
+      if (pasted.current?.text !== text || pasted.current.topic !== topic) {
+        const plainName = topic.replace(/[<>:"/\\|?*\p{Cc}]/gu, ' ').replace(/\s+/gu, ' ').trim();
+        const stem = Array.from(plainName).slice(0, 60).join('').replace(/[\s.]+$/u, '');
+        const txt = new File([text], `${stem || 'Материал'}.txt`, { type: 'text/plain;charset=utf-8' });
+        pasted.current = { text, topic, file: txt };
+      }
+      attachment = pasted.current.file;
+    }
+    if (!attachment) return setError({ field: 'file', message: 'Прикрепи файл.' });
+    if (!/\.(pdf|pptx|docx|txt)$/i.test(attachment.name)) return setError({ field: 'file', message: 'Поддерживаются PDF, PPTX, DOCX и TXT.' });
+    if (attachment.size === 0) return setError({ field: 'file', message: 'Файл пустой. Выбери другой файл.' });
+    if (attachment.size > maxBytes) return setError({ field: 'file', message: fromText
+      ? `Текст больше ${sizeLabel(maxBytes)}. Сократи его.` : `Файл больше ${sizeLabel(maxBytes)}. Выбери файл меньшего размера.` });
     const fields = JSON.stringify([subject, topic]);
-    const fileKeys = keys.current.get(file) ?? new Map<string, string>();
+    const fileKeys = keys.current.get(attachment) ?? new Map<string, string>();
     const key = fileKeys.get(fields) ?? crypto.randomUUID();
     fileKeys.set(fields, key);
-    keys.current.set(file, fileKeys);
+    keys.current.set(attachment, fileKeys);
     setProgress(0);
     setError(null);
     try {
-      await upload(admin ? '/materials' : '/proposals', subject, topic, file, key, setProgress);
+      await upload(admin ? '/materials' : '/proposals', subject, topic, attachment, key, setProgress);
       keys.current = new WeakMap();
+      pasted.current = null;
       setSubject('');
       setChoice('');
       setTitle('');
       setFile(null);
+      setText('');
       if (admin) onDone?.();
       else setSubmitted(true);
     } catch (failure) {
@@ -569,11 +587,11 @@ function FileForm({ subjects, preset = '', maxBytes, onDone, admin = false, visi
 
   if (!visible) return null;
   if (submitted) return <div className="notice success">
-    <div ref={success} role="status"><Heading title="На проверке" subtitle="Файл принят. После публикации он появится в каталоге." /></div>
+    <div ref={success} role="status"><Heading title="На проверке" subtitle="Материал принят. После публикации он появится в каталоге." /></div>
     <button className="button primary" onClick={() => { setSubject(preset); setSubmitted(false); }}>Предложить ещё</button>
   </div>;
   return <>
-    {admin ? <Heading title="Добавить материал" /> : <Heading title="Предложить файл" subtitle="После проверки файл появится в каталоге." />}
+    {admin ? <Heading title="Добавить материал" /> : <Heading title="Предложить материал" subtitle="После проверки материал появится в каталоге." />}
     {!subjects.length ? loading ? <Loading text="Загружаем предметы…" /> : <Retry action={retry} text="Не удалось загрузить предметы." />
       : <form className="panel form" onSubmit={send} noValidate>
         <fieldset disabled={busy}>
@@ -602,8 +620,23 @@ function FileForm({ subjects, preset = '', maxBytes, onDone, admin = false, visi
             </>}
             {fieldError('topic')}
           </div>
-          <div className="form-group">
-            <label htmlFor="attachment">Файл</label>
+          {!admin && <fieldset className="form-source">
+            <legend>Материал</legend>
+            <label><input type="radio" name="source" checked={!fromText}
+              onChange={() => { setFromText(false); setError(null); }} />Файл</label>
+            <label><input type="radio" name="source" checked={fromText}
+              onChange={() => { setFromText(true); setError(null); }} />Вставить текст</label>
+          </fieldset>}
+          {fromText ? <div className="form-group">
+            <label htmlFor="pasted-text">Текст материала</label>
+            <textarea id="pasted-text" rows={6} required value={text} placeholder="Вставь или напиши текст"
+              aria-invalid={error?.field === 'file'}
+              aria-describedby={error?.field === 'file' ? 'pasted-text-help file-error' : 'pasted-text-help'}
+              onChange={(event) => { setText(event.target.value); setError(null); }} />
+            <p className="meta" id="pasted-text-help">Текст сохранится как TXT.</p>
+            {fieldError('file')}
+          </div> : <div className="form-group">
+            {admin && <label htmlFor="attachment">Файл</label>}
             <div className="file-picker" data-invalid={error?.field === 'file'}>
               <span className="meta" id="file-types">PDF, PPTX, DOCX или TXT · до {sizeLabel(maxBytes)}</span>
               <input id="attachment" ref={input} hidden type="file" accept=".pdf,.pptx,.docx,.txt"
@@ -617,7 +650,7 @@ function FileForm({ subjects, preset = '', maxBytes, onDone, admin = false, visi
               </div>
               {fieldError('file')}
             </div>
-          </div>
+          </div>}
           {error && !error.field && <p className="field-error" role="alert">{error.message}</p>}
           <button type="submit" className="button primary submit">
             <Icon name="upload" />{busy ? progress >= 100 ? 'Ждём подтверждения…' : 'Загружаем файл…'

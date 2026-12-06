@@ -271,10 +271,16 @@
   .form fieldset { @apply grid min-w-0 gap-4; }
   .form-group { @apply grid min-w-0 gap-1.5; }
   .form label { @apply font-semibold; }
-  .form select, .form input[type="text"] {
+  .form select, .form input[type="text"], .form textarea {
     @apply min-h-12 w-full min-w-0 rounded-lg border bg-surface px-3 py-2 text-base text-ink;
     border-color: var(--control-line);
   }
+  .form textarea { @apply resize-y; }
+  .form .form-source { @apply grid-cols-2 gap-2; }
+  .form-source legend { @apply mb-1.5 font-semibold; }
+  .form-source label { @apply flex min-h-11 items-center gap-2 rounded-lg border border-line bg-surface px-2.5 text-sm; }
+  .form-source label:has(input:checked) { @apply border-accent bg-tint; }
+  .form-source input { accent-color: var(--accent); }
   .form select { padding-inline-end: 1.875rem; }
   .file-picker { @apply grid gap-2 rounded-xl border border-line bg-tint p-3; }
   .file-picker .actions { @apply mt-1; }
