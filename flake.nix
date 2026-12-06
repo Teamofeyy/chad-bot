@@ -22,6 +22,7 @@
             postgresql_17.lib
             nodejs_24
             pnpm
+            poppler-utils
           ];
         };
       }

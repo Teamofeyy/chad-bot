@@ -116,6 +116,7 @@ async fn import_file(
         published: true,
         ever_published: Some(true),
         telegram_message_id: None,
+        deleted: false,
     })
     .await?;
     Ok(true)

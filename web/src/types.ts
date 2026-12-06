@@ -5,6 +5,8 @@ export interface Subject {
 }
 
 export type FileFormat = 'PDF' | 'PPTX' | 'DOCX' | 'TXT';
+export type MaterialOrigin = 'proposal' | 'import' | 'manual';
+export type AdminSection = 'queue' | 'catalog';
 
 export interface FileCard {
   id: string;
@@ -16,6 +18,7 @@ export interface FileCard {
   size: number;
   published: boolean;
   ever_published: boolean | null;
+  origin: MaterialOrigin;
   preview?: boolean;
 }
 

@@ -4,6 +4,7 @@ mod db;
 mod error;
 mod files;
 mod import;
+mod preview;
 mod storage;
 
 use std::{env, path::PathBuf, sync::Arc, time::Duration};
@@ -27,9 +28,10 @@ use uuid::Uuid;
 use crate::{
     auth::{Auth, MAX_USER_ID, User},
     bot::Bot,
-    db::{Db, Material},
+    db::{AdminSection, Db, Material},
     error::{Error, Result},
     files::{Upload, media_type},
+    preview::Previews,
     storage::Storage,
 };
 
@@ -41,6 +43,7 @@ struct App {
     base: Url,
     bot_url: String,
     uploads: Semaphore,
+    previews: Previews,
     web: PathBuf,
 }
 
@@ -150,6 +153,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         base,
         bot_url: format!("https://t.me/{bot_username}"),
         uploads: Semaphore::new(4),
+        previews: Previews::default(),
         web: web.into(),
     });
     let listener =
@@ -190,10 +194,13 @@ fn routes(app: AppState) -> Router {
         .route("/api/admin/members/{id}", put(set_admin_member))
         .route(
             "/api/admin/materials/{id}",
-            get(admin_material).put(set_published),
+            get(admin_material)
+                .put(set_published)
+                .delete(delete_material),
         )
         .route("/api/materials/{id}/link", put(download_link))
         .route("/api/materials/{id}/text", get(read_text))
+        .route("/api/materials/{id}/preview", get(document_preview))
         .route("/download/{id}", get(download))
         .with_state(app)
 }
@@ -414,10 +421,14 @@ async fn store_upload(
                     published: !proposal,
                     ever_published: Some(!proposal),
                     telegram_message_id: None,
+                    deleted: false,
                 })
                 .await?
         }
     };
+    if material.deleted {
+        return Err(Error::missing());
+    }
     if material.owner_id != user.id
         || material.sha256 != upload.sha256
         || material.filename != upload.name
@@ -469,12 +480,18 @@ async fn notify(app: &App, material: Material, upload: Upload) -> Result<Json<Va
     }
 }
 
+#[derive(Deserialize)]
+struct AdminList {
+    section: Option<AdminSection>,
+}
+
 async fn admin_catalog(
     State(app): State<AppState>,
+    Query(input): Query<AdminList>,
     headers: HeaderMap,
 ) -> Result<impl IntoResponse> {
     app.admin(&headers).await?;
-    let materials = app.db.catalog(true).await?;
+    let materials = app.db.admin_catalog(input.section).await?;
     Ok((
         [(header::CACHE_CONTROL, "no-store")],
         Json(json!(
@@ -489,7 +506,7 @@ async fn admin_material(
     headers: HeaderMap,
 ) -> Result<Json<Value>> {
     app.admin(&headers).await?;
-    let material = app.db.find(id).await?.ok_or_else(Error::missing)?;
+    let material = find_visible(&app, id, true).await?;
     Ok(Json(
         json!({"file": material.card(), "sender": material.sender_name}),
     ))
@@ -511,10 +528,51 @@ async fn set_published(
     Ok(Json(json!(material.card())))
 }
 
+async fn delete_material(
+    State(app): State<AppState>,
+    Path(id): Path<Uuid>,
+    headers: HeaderMap,
+) -> Result<StatusCode> {
+    app.admin(&headers).await?;
+    app.db.delete_from_catalog(id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 #[derive(Deserialize)]
 struct LinkRequest {
     #[serde(default)]
     admin: bool,
+}
+
+#[derive(Deserialize)]
+struct PreviewRequest {
+    #[serde(default)]
+    admin: bool,
+    page: Option<u8>,
+}
+
+async fn document_preview(
+    State(app): State<AppState>,
+    Path(id): Path<Uuid>,
+    Query(input): Query<PreviewRequest>,
+    headers: HeaderMap,
+) -> Result<Response> {
+    if input.admin {
+        app.admin(&headers).await?;
+    } else {
+        app.auth.user(&headers)?;
+    }
+    let file = find_visible(&app, id, input.admin).await?;
+    let fragment = app.previews.get(&app.storage, &file, input.page).await?;
+    Ok((
+        [
+            (header::CONTENT_TYPE, fragment.media_type),
+            (header::CACHE_CONTROL, "private, no-store"),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+        ],
+        fragment.body,
+    )
+        .into_response())
 }
 
 async fn download_link(
@@ -602,7 +660,7 @@ async fn find_visible(app: &App, id: Uuid, privileged: bool) -> Result<Material>
     app.db
         .find(id)
         .await?
-        .filter(|material| privileged || material.published)
+        .filter(|material| !material.deleted && (privileged || material.published))
         .ok_or_else(Error::missing)
 }
 
@@ -681,6 +739,7 @@ mod tests {
             base,
             bot_url: "https://t.me/example_bot".into(),
             uploads: Semaphore::new(1),
+            previews: Previews::default(),
             web,
         }))
     }

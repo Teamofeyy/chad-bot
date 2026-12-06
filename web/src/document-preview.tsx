@@ -1,9 +1,10 @@
 import { useEffect, useState } from 'react';
-import { api } from './api';
+import { ApiError, api } from './api';
 import { Icon } from './icon';
 import type { FileCard } from './types';
 
-type Fragment = { status: 'loading' | 'failed' } | { status: 'ready'; content: string };
+type Fragment = { status: 'loading' } | { status: 'failed'; message: string; retry: boolean }
+  | { status: 'ready'; content: string };
 
 export function DocumentPreview({ file, admin = false }: { file: FileCard; admin?: boolean }) {
   const [secondPage, setSecondPage] = useState(false);
@@ -33,8 +34,14 @@ function PreviewFragment({ file, admin, page }: { file: FileCard; admin: boolean
         if (controller.signal.aborted) return;
         const content = typeof fragment === 'string' ? fragment : (url = URL.createObjectURL(fragment));
         setState({ status: 'ready', content });
-      } catch {
-        if (!controller.signal.aborted) setState({ status: 'failed' });
+      } catch (error) {
+        if (controller.signal.aborted) return;
+        const unavailable = error instanceof ApiError && (error.status === 404 || error.status === 422);
+        setState({
+          status: 'failed',
+          message: unavailable ? error.message : 'Не удалось загрузить фрагмент.',
+          retry: !unavailable,
+        });
       }
     }
     void load();
@@ -55,11 +62,11 @@ function PreviewFragment({ file, admin, page }: { file: FileCard; admin: boolean
     </div>
     {state.status === 'loading' && <p className="loading" role="status">Загружаем фрагмент…</p>}
     {state.status === 'failed' && <div className="preview-error">
-      <p className="field-error" role="alert">Не удалось загрузить фрагмент.</p>
-      <button className="button secondary" onClick={() => {
+      <p className="field-error" role="alert">{state.message}</p>
+      {state.retry && <button className="button secondary" onClick={() => {
         setState({ status: 'loading' });
         setAttempt((current) => current + 1);
-      }}>Повторить</button>
+      }}>Повторить</button>}
     </div>}
     {state.status === 'ready' && (page
       ? <div className="preview-image" data-zoomed={zoomed} role="region" aria-label={`Изображение · ${title.toLowerCase()}`}

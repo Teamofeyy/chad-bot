@@ -22,7 +22,7 @@ RUN cargo build --locked --release
 FROM debian:bookworm-slim
 COPY --from=backend /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/
 RUN sed -i 's|http://deb.debian.org|https://deb.debian.org|g' /etc/apt/sources.list.d/debian.sources \
-    && apt-get update && apt-get install -y --no-install-recommends ca-certificates curl libpq5 \
+    && apt-get update && apt-get install -y --no-install-recommends ca-certificates curl fonts-dejavu-core libpq5 poppler-utils \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 COPY --from=backend /app/target/release/linguistics-mini-app /usr/local/bin/

@@ -40,7 +40,7 @@ jobs:
       - name: Rust format and tests
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libpq-dev
+          sudo apt-get install -y --no-install-recommends libpq-dev poppler-utils
           rustup toolchain install 1.99.0 --profile minimal --component rustfmt
           cargo +1.99.0 fmt --all -- --check
           cargo +1.99.0 test --locked

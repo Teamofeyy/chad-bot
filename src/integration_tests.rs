@@ -73,6 +73,40 @@ async fn set_publication(app: &Router, id: Uuid, admin: &str, published: bool) -
     .await
 }
 
+async fn check_pdf_preview(api: &Router, student: &str, admin: &str) {
+    let id = Uuid::new_v4();
+    response_json(
+        request(
+            api,
+            Request::post("/api/materials?subject=teamwork&topic=Preview")
+                .header(header::AUTHORIZATION, admin)
+                .header("idempotency-key", id.to_string())
+                .header("x-file-name", "lecture.pdf"),
+            Body::from(Bytes::from_static(include_bytes!(
+                "../web/public/demo/lecture.pdf"
+            ))),
+        )
+        .await,
+    )
+    .await;
+    let mut pages = Vec::new();
+    for page in [1, 2] {
+        let result = request(
+            api,
+            Request::get(format!("/api/materials/{id}/preview?page={page}"))
+                .header(header::AUTHORIZATION, student),
+            Body::empty(),
+        )
+        .await;
+        assert_eq!(result.status(), StatusCode::OK);
+        assert_eq!(result.headers()[header::CONTENT_TYPE], "image/jpeg");
+        let jpeg = to_bytes(result.into_body(), 50_000).await.unwrap();
+        assert!(jpeg.starts_with(&[0xff, 0xd8]));
+        pages.push(jpeg);
+    }
+    assert_ne!(pages[0], pages[1]);
+}
+
 async fn check_admin_roles(api: &Router, owner: &str, delegate: &str, file: Uuid) {
     let profile = |user: &str| Request::get("/api/me").header(header::AUTHORIZATION, user);
     let moderation = Request::get("/api/admin/materials").header(header::AUTHORIZATION, delegate);
@@ -241,6 +275,7 @@ async fn proposal_delivery_publication_and_download() {
         base,
         bot_url: "https://t.me/fixture_bot".into(),
         uploads: Semaphore::new(1),
+        previews: Previews::default(),
         web: PathBuf::from("web/out"),
     }));
     let student = telegram_header(100);
@@ -255,6 +290,65 @@ async fn proposal_delivery_publication_and_download() {
         assert_eq!(data["published"], false);
         assert_eq!(data["ever_published"], false);
     }
+    let queue = response_json(
+        request(
+            &api,
+            Request::get("/api/admin/materials?section=queue")
+                .header(header::AUTHORIZATION, &admin),
+            Body::empty(),
+        )
+        .await,
+    )
+    .await;
+    assert!(
+        queue
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|file| file["id"] == id.to_string() && file["origin"] == "proposal")
+    );
+    assert!(
+        queue
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|file| file["origin"] == "proposal" && file["ever_published"] == false)
+    );
+    let managed = response_json(
+        request(
+            &api,
+            Request::get("/api/admin/materials?section=catalog")
+                .header(header::AUTHORIZATION, &admin),
+            Body::empty(),
+        )
+        .await,
+    )
+    .await;
+    assert!(
+        !managed
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|file| file["id"] == id.to_string())
+    );
+    assert!(
+        managed
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|file| file["id"] == imported[0].id.to_string() && file["origin"] == "import")
+    );
+    assert_eq!(
+        request(
+            &api,
+            Request::delete(format!("/api/admin/materials/{id}"))
+                .header(header::AUTHORIZATION, &admin),
+            Body::empty()
+        )
+        .await
+        .status(),
+        StatusCode::NOT_FOUND
+    );
     {
         let calls = calls.lock().unwrap();
         assert_eq!(calls.len(), 1);
@@ -345,7 +439,15 @@ async fn proposal_delivery_publication_and_download() {
         package
             .start_file(part, zip::write::SimpleFileOptions::default())
             .unwrap();
-        package.write_all(b"<fixture/>").unwrap();
+        let xml = if part == "word/document.xml" {
+            r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>
+                <w:p><w:r><w:t>Начало &amp; текст</w:t></w:r></w:p>
+                <w:p><w:r><w:t>Второй абзац</w:t></w:r></w:p>
+            </w:body></w:document>"#
+        } else {
+            "<fixture/>"
+        };
+        package.write_all(xml.as_bytes()).unwrap();
     }
     let docx = Bytes::from(package.finish().unwrap().into_inner());
     assert_eq!(
@@ -377,6 +479,25 @@ async fn proposal_delivery_publication_and_download() {
     assert_eq!(uploaded["published"], true);
     assert_eq!(uploaded["ever_published"], true);
     assert_eq!(uploaded["format"], "DOCX");
+    assert_eq!(uploaded["origin"], "manual");
+    assert_eq!(uploaded["preview"], true);
+    let docx_preview = request(
+        &api,
+        Request::get(format!("/api/materials/{direct}/preview"))
+            .header(header::AUTHORIZATION, &student),
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(docx_preview.status(), StatusCode::OK);
+    assert_eq!(
+        docx_preview.headers()[header::CONTENT_TYPE],
+        "text/plain; charset=utf-8"
+    );
+    assert_eq!(
+        to_bytes(docx_preview.into_body(), 6_010).await.unwrap(),
+        "Начало & текст\n\nВторой абзац"
+    );
+    check_pdf_preview(&api, &student, &admin).await;
     let link = response_json(
         request(
             &api,
@@ -405,6 +526,23 @@ async fn proposal_delivery_publication_and_download() {
         docx
     );
     set_publication(&api, direct, &admin, false).await;
+    for (actor, params, expected) in [
+        (&student, "", StatusCode::NOT_FOUND),
+        (&student, "?admin=true", StatusCode::FORBIDDEN),
+        (&admin, "?admin=true", StatusCode::OK),
+    ] {
+        assert_eq!(
+            request(
+                &api,
+                Request::get(format!("/api/materials/{direct}/preview{params}"))
+                    .header(header::AUTHORIZATION, actor),
+                Body::empty()
+            )
+            .await
+            .status(),
+            expected
+        );
+    }
     let admin_list = request(
         &api,
         Request::get("/api/admin/materials").header(header::AUTHORIZATION, &admin),
@@ -437,6 +575,55 @@ async fn proposal_delivery_publication_and_download() {
     assert_eq!(
         set_publication(&api, direct, &admin, true).await["published"],
         true
+    );
+    let remove = |actor: &str| {
+        Request::delete(format!("/api/admin/materials/{direct}"))
+            .header(header::AUTHORIZATION, actor)
+    };
+    assert_eq!(
+        request(&api, remove(&student), Body::empty())
+            .await
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    for _ in 0..2 {
+        assert_eq!(
+            request(&api, remove(&admin), Body::empty()).await.status(),
+            StatusCode::NO_CONTENT
+        );
+    }
+    assert_eq!(
+        request(
+            &api,
+            Request::get(&download[url::Position::BeforePath..]),
+            Body::empty()
+        )
+        .await
+        .status(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        request(
+            &api,
+            Request::get(format!("/api/materials/{direct}/preview?admin=true"))
+                .header(header::AUTHORIZATION, &admin),
+            Body::empty()
+        )
+        .await
+        .status(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        request(
+            &api,
+            Request::put(format!("/api/admin/materials/{direct}"))
+                .header(header::AUTHORIZATION, &admin)
+                .header(header::CONTENT_TYPE, "application/json"),
+            Body::from(r#"{"published":true}"#)
+        )
+        .await
+        .status(),
+        StatusCode::NOT_FOUND
     );
 
     if let Ok(path) = env::var("MVP_TEST_LARGE_FILE") {

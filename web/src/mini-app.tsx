@@ -8,14 +8,15 @@ import { fileLabel } from './file-label';
 import { guide } from './guide';
 import { Icon } from './icon';
 import { DocumentPreview } from './document-preview';
-import type { AdminMembers, AppConfig, AppProfile, Field, FileCard, GuideCard, GuideLink, Subject as CatalogSubject } from './types';
+import type { AdminMembers, AdminSection, AppConfig, AppProfile, Field, FileCard, GuideCard, GuideLink, MaterialOrigin, Subject as CatalogSubject } from './types';
 
 const tabs = [
   ['catalog', 'Материалы', 'books'], ['guide', 'Новичкам', 'compass'], ['offer', 'Предложить', 'upload'],
 ] as const;
 
 type Screen =
-  | { name: 'catalog' | 'guide' | 'admin' | 'publish' | 'members' }
+  | { name: 'catalog' | 'guide' | 'publish' | 'members' }
+  | { name: 'admin'; section: AdminSection }
   | { name: 'offer'; subject?: string }
   | { name: 'subject'; subject: CatalogSubject }
   | { name: 'topic'; file: FileCard; target?: string }
@@ -27,6 +28,8 @@ type Screen =
 type Navigate = (screen: Screen, replace?: boolean) => void;
 type LoadState<T> = { status: 'loading' } | { status: 'failed'; error: string } | { status: 'ready'; data: T };
 const screenRoot: Screen = { name: 'catalog' };
+const adminRoot: Screen = { name: 'admin', section: 'queue' };
+const originNames: Record<MaterialOrigin, string> = { proposal: 'Заявка', import: 'Импорт', manual: 'Добавлено вручную' };
 
 export default function MiniApp() {
   const [config, setConfig] = useState<AppConfig>({ maxUploadBytes: 150_000_000 });
@@ -37,6 +40,8 @@ export default function MiniApp() {
   const [catalog, setCatalog] = useState<'waiting' | 'failed' | 'ready'>('waiting');
   const [stack, setStack] = useState<Screen[]>([screenRoot]);
   const [search, setSearch] = useState('');
+  const [adminSearch, setAdminSearch] = useState('');
+  const [adminOrigin, setAdminOrigin] = useState<MaterialOrigin | ''>('');
   const scroll = useRef(new WeakMap<Screen, number>());
   const active = stack.at(-1) ?? screenRoot;
   const parent = stack.at(-2);
@@ -66,7 +71,7 @@ export default function MiniApp() {
       setProfile(profile);
       setAuth('ready');
       const initialProposal = new URLSearchParams(window.location.search).get('proposal');
-      if (initialProposal && profile.isAdmin) setStack([screenRoot, { name: 'proposal', id: initialProposal }]);
+      if (initialProposal && profile.isAdmin) setStack([screenRoot, adminRoot, { name: 'proposal', id: initialProposal }]);
       await loadCatalog();
     } catch (error) {
       setAuth(error instanceof ApiError && error.status === 401 ? 'outside' : 'failed');
@@ -183,7 +188,7 @@ export default function MiniApp() {
     <header className="top">
       <div className="shell top-inner">
         <Brand />
-        {isAdmin && !inAdmin && <button className="button secondary" onClick={() => navigate({ name: 'admin' })}>Админка</button>}
+        {isAdmin && !inAdmin && <button className="button secondary" onClick={() => navigate(adminRoot)}>Админка</button>}
       </div>
     </header>
     <main className="shell content" id="content">
@@ -191,7 +196,7 @@ export default function MiniApp() {
         <Icon name="back" />{parent.name === 'catalog' ? search.trim() ? 'К результатам' : 'К материалам'
           : parent.name === 'subject' ? 'К темам' : parent.name === 'topic' ? 'К теме'
           : parent.name === 'guide' ? 'К справочнику' : parent.name === 'proposal' ? 'К модерации'
-          : parent.name === 'admin' ? active.name === 'members' ? 'К админке' : 'К списку материалов' : 'Назад'}
+          : parent.name === 'admin' ? parent.section === 'queue' ? 'К заявкам' : 'К каталогу' : 'Назад'}
       </button>}
       {active.name === 'catalog' && <>
         <div className="catalog-header">
@@ -222,20 +227,32 @@ export default function MiniApp() {
         preset={active.name === 'offer' ? active.subject : undefined} />
       {active.name === 'admin' && isAdmin && <>
         <Heading title="Админка" subtitle={canManageAdmins
-          ? 'Главный администратор добавляет и модерирует материалы и управляет доступом.'
-          : 'Администратор добавляет и модерирует материалы. Доступом управляет главный администратор.'} />
-        <div className="actions mb-4">
-          <button className="button primary" onClick={() => navigate({ name: 'publish' })}><Icon name="plus" />Добавить материал</button>
-          {canManageAdmins && <button className="button secondary" onClick={() => navigate({ name: 'members' })}><Icon name="people" />Администраторы</button>}
-        </div>
-        <AdminMaterials navigate={navigate} />
+          ? 'Главный администратор' : 'Администратор · доступом управляет главный администратор'} />
+        <nav className="admin-sections" aria-label="Разделы админки">
+          {([['queue', 'Новые заявки'], ['catalog', 'Управление каталогом']] as const).map(([section, title]) =>
+            <button type="button" className="button secondary" aria-current={active.section === section ? 'page' : undefined}
+              key={section} onClick={() => {
+                if (active.section !== section) setStack((current) => [...current.slice(0, -1), { name: 'admin', section }]);
+              }}>{title}</button>)}
+        </nav>
+        {(active.section === 'catalog' || canManageAdmins) && <div className="actions mb-4">
+          {active.section === 'catalog' && <button className="button primary" onClick={() => navigate({ name: 'publish' })}>
+            <Icon name="plus" />Добавить материал</button>}
+          {canManageAdmins && <button className="button secondary" onClick={() => navigate({ name: 'members' })}>
+            <Icon name="people" />Администраторы</button>}
+        </div>}
+        <AdminMaterials key={active.section} section={active.section} navigate={navigate}
+          search={adminSearch} setSearch={setAdminSearch} origin={adminOrigin} setOrigin={setAdminOrigin} />
       </>}
       {active.name === 'members' && canManageAdmins && <AdminAccess />}
       {isAdmin && <FileForm key="admin-upload" admin visible={active.name === 'publish'} {...formProps} onDone={() => {
         void loadCatalog();
         setStack((current) => current.at(-1)?.name === 'publish' ? current.slice(0, -1) : current);
       }} />}
-      {active.name === 'proposal' && isAdmin && <Publication id={active.id} navigate={navigate} onChange={loadCatalog} />}
+      {active.name === 'proposal' && isAdmin && <Publication id={active.id} navigate={navigate} onChange={loadCatalog} onRemoved={() => {
+        void loadCatalog();
+        setStack((current) => current.at(-1) === active ? current.slice(0, -1) : current);
+      }} />}
       {localPreview && <div className="preview-note">
         <span>Демо · данные в этой вкладке</span>
         <a href={isAdmin ? './' : '?admin=1'}>{isAdmin ? 'Режим студента' : 'Режим администратора'}</a>
@@ -665,22 +682,47 @@ function FileForm({ subjects, preset = '', maxBytes, onDone, admin = false, visi
   </>;
 }
 
-function AdminMaterials({ navigate }: { navigate: Navigate }) {
+function AdminMaterials({ section, navigate, search, setSearch, origin, setOrigin }: {
+  section: AdminSection;
+  navigate: Navigate;
+  search: string;
+  setSearch: (search: string) => void;
+  origin: MaterialOrigin | '';
+  setOrigin: (origin: MaterialOrigin | '') => void;
+}) {
   const [state, setState] = useState<LoadState<FileCard[]>>({ status: 'loading' });
   const load = useCallback(() => {
     setState({ status: 'loading' });
-    json<FileCard[]>('/admin/materials').then((data) => setState({ status: 'ready', data }))
+    json<FileCard[]>(`/admin/materials?section=${section}`).then((data) => setState({ status: 'ready', data }))
       .catch((error) => setState({ status: 'failed', error: errorMessage(error, 'Не удалось загрузить материалы.') }));
-  }, []);
+  }, [section]);
   useEffect(load, [load]);
 
   if (state.status === 'loading') return <Loading text="Загружаем список материалов…" />;
   if (state.status === 'failed') return <Retry action={load} text={state.error} />;
-  if (!state.data.length) return <p className="muted">Здесь пока нет материалов.</p>;
-  return <div className="card-list">{state.data.map((file) =>
-    <Row key={file.id} title={fileLabel(file).title} detail={`${file.subject} · ${file.filename}`} publication={file}
-      action={() => navigate({ name: 'proposal', id: file.id })} />
-  )}</div>;
+  const matches = section === 'queue' ? state.data : state.data.filter((file) => {
+    const words = search.trim().toLocaleLowerCase('ru').split(/\s+/);
+    const text = `${file.subject} ${file.topic} ${file.filename}`.toLocaleLowerCase('ru');
+    return (!origin || file.origin === origin) && words.every((word) => text.includes(word));
+  });
+  return <>
+    {section === 'catalog' && <div className="admin-filters form mb-4">
+      <input type="search" aria-label="Поиск по каталогу" placeholder="Предмет, тема или файл"
+        value={search} onChange={(event) => setSearch(event.target.value)} />
+      <select aria-label="Источник материала" value={origin}
+        onChange={(event) => setOrigin(event.target.value as MaterialOrigin | '')}>
+        <option value="">Все источники</option>
+        <option value="import">Импорт</option>
+        <option value="proposal">Заявки студентов</option>
+        <option value="manual">Добавлено вручную</option>
+      </select>
+    </div>}
+    {matches.length ? <div className="stack-list">{matches.map((file) =>
+      <Row key={file.id} title={fileLabel(file).title} filename={file.filename}
+        detail={section === 'catalog' ? `${file.subject} · ${originNames[file.origin]}` : file.subject}
+        publication={section === 'catalog' ? file : undefined} action={() => navigate({ name: 'proposal', id: file.id })} />
+    )}</div> : <p className="notice" role="status">{section === 'queue' ? 'Новых заявок нет.' : 'Материалы не найдены.'}</p>}
+  </>;
 }
 
 function AdminAccess() {
@@ -689,19 +731,12 @@ function AdminAccess() {
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<{ text: string; error?: boolean } | null>(null);
   const [removing, setRemoving] = useState<string | null>(null);
-  const dialog = useRef<HTMLDialogElement>(null);
-  const cancel = useRef<HTMLButtonElement>(null);
   const load = useCallback(() => {
     setState({ status: 'loading' });
     json<AdminMembers>('/admin/members').then((data) => setState({ status: 'ready', data }))
       .catch((error) => setState({ status: 'failed', error: errorMessage(error, 'Не удалось загрузить список администраторов.') }));
   }, []);
   useEffect(load, [load]);
-  useEffect(() => {
-    if (!removing) return;
-    dialog.current?.showModal();
-    cancel.current?.focus();
-  }, [removing]);
 
   async function change(member: string, enabled: boolean) {
     if (busy || state.status !== 'ready') return;
@@ -732,7 +767,7 @@ function AdminAccess() {
     {state.status === 'loading' ? <Loading /> : state.status === 'failed' ? <Retry action={load} text={state.error} /> : <>
       <form className="panel form mb-4" noValidate onSubmit={(event) => { event.preventDefault(); void change(id.trim(), true); }}>
         <dl className="role-list">
-          <div><dt>Администратор</dt><dd>Добавляет материалы, публикует и скрывает их.</dd></div>
+          <div><dt>Администратор</dt><dd>Проверяет заявки и управляет файлами в каталоге, включая удаление.</dd></div>
           <div><dt>Главный администратор</dt><dd>Модерирует материалы, получает уведомления о заявках и управляет доступом.</dd></div>
         </dl>
         <fieldset disabled={busy}>
@@ -757,34 +792,48 @@ function AdminAccess() {
         </li>)}
       </ul>
     </>}
-    {removing && <dialog ref={dialog} className="panel confirm-dialog" aria-labelledby="remove-title"
-      aria-describedby="remove-consequence" onClose={() => setRemoving(null)}>
-      <h2 id="remove-title">Снять доступ?</h2>
-      <p id="remove-consequence">Telegram ID {removing} потеряет доступ к админке и больше не сможет добавлять, публиковать или скрывать материалы.</p>
+    {removing && <ConfirmDialog title="Снять доступ?"
+      description={`Telegram ID ${removing} потеряет доступ к управлению материалами.`}
+      label="Снять доступ" onDismiss={() => setRemoving(null)} onConfirm={() => void change(removing, false)} />}
+  </>;
+}
+
+function ConfirmDialog({ title, description, label, onDismiss, onConfirm }: {
+  title: string; description: string; label: string; onDismiss: () => void; onConfirm: () => void;
+}) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const cancel = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (!dialog.current?.open) dialog.current?.showModal();
+    cancel.current?.focus();
+  }, []);
+  return <dialog ref={dialog} className="panel confirm-dialog" aria-labelledby="confirm-title"
+    aria-describedby="confirm-description" onClose={onDismiss}>
+      <h2 id="confirm-title">{title}</h2>
+      <p id="confirm-description">{description}</p>
       <div className="actions">
         <button ref={cancel} className="button secondary" onClick={() => dialog.current?.close()}>Отмена</button>
-        <button className="button danger" onClick={() => {
-          dialog.current?.close();
-          void change(removing, false);
-        }}>Снять доступ</button>
+        <button className="button danger" onClick={() => { dialog.current?.close(); onConfirm(); }}>{label}</button>
       </div>
-    </dialog>}
-  </>;
+    </dialog>;
 }
 
 type PublicationDetails = { file: FileCard; sender: string };
 
 function PublicationStatus({ file }: { file: FileCard }) {
-  const status = file.published ? 'Опубликован'
+  const status = file.published ? 'В каталоге'
     : file.ever_published === true ? 'Снят с публикации'
     : file.ever_published === false ? 'На проверке' : 'Скрыт';
   return <span className="publication-status" data-published={file.published}>{status}</span>;
 }
 
-function Publication({ id, onChange, navigate }: { id: string; onChange: () => void; navigate: Navigate }) {
+function Publication({ id, onChange, onRemoved, navigate }: {
+  id: string; onChange: () => void; onRemoved: () => void; navigate: Navigate;
+}) {
   const [state, setState] = useState<LoadState<PublicationDetails>>({ status: 'loading' });
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<{ text: string; error?: boolean } | null>(null);
+  const [confirmRemoval, setConfirmRemoval] = useState(false);
   const load = useCallback(() => {
     setState({ status: 'loading' });
     json<PublicationDetails>(`/admin/materials/${id}`).then((data) => setState({ status: 'ready', data }))
@@ -808,25 +857,47 @@ function Publication({ id, onChange, navigate }: { id: string; onChange: () => v
       setBusy(false);
     }
   }
+  async function remove() {
+    if (busy) return;
+    setBusy(true);
+    setNotice(null);
+    try {
+      await api(`/admin/materials/${id}`, { method: 'DELETE' });
+      onRemoved();
+    } catch (error) {
+      setNotice({ text: errorMessage(error, 'Не удалось удалить материал. Повтори попытку.'), error: true });
+    } finally {
+      setBusy(false);
+    }
+  }
   if (state.status === 'loading') return <Loading text="Загружаем материал…" />;
   if (state.status === 'failed') return <Retry action={load} text={state.error} />;
   const { file, sender } = state.data;
+  const pending = file.origin === 'proposal' && file.ever_published === false && !file.published;
   return <>
     <Heading title={file.topic} context={file.subject} />
     <section className="panel file-card">
       <FileSummary file={file} />
       <div className="flex flex-wrap items-center gap-2">
-        <PublicationStatus file={file} /><span className="meta">Автор · {sender}</span>
+        <PublicationStatus file={file} />
+        <span className="meta">{originNames[file.origin]}{file.origin !== 'import' ? ` · ${sender}` : ''}</span>
       </div>
       <p className="visibility" role="status">{file.published ? 'Файл виден студентам в каталоге.' : 'Файл скрыт от студентов.'}</p>
       <div className="file-actions">
         <OpenFile file={file} navigate={navigate} admin />
         <Download file={file} admin primary={file.format !== 'TXT' && !file.preview}
           label={file.format !== 'TXT' && !file.preview ? 'Скачать файл для проверки' : undefined} />
-        <button className="button secondary" disabled={busy} onClick={toggle}>{busy ? 'Сохраняем…' : file.published ? 'Скрыть материал' : 'Опубликовать'}</button>
+        <button className="button secondary" disabled={busy} onClick={toggle}>{file.published ? 'Снять с публикации' : 'Опубликовать'}</button>
       </div>
+      {!pending && <div className="remove-material">
+        <button className="button danger" disabled={busy} onClick={() => setConfirmRemoval(true)}>Удалить из каталога</button>
+      </div>}
+      {busy && <p className="meta" role="status">Сохраняем…</p>}
       {notice && <p className={notice.error ? 'field-error' : 'meta'} role={notice.error ? 'alert' : 'status'}>{notice.text}</p>}
     </section>
+    {confirmRemoval && <ConfirmDialog title="Удалить материал?"
+      description={`«${file.filename}» исчезнет из каталога и админки. Скачать его по прежней ссылке больше не получится.`}
+      label="Удалить" onDismiss={() => setConfirmRemoval(false)} onConfirm={() => void remove()} />}
   </>;
 }
 

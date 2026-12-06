@@ -38,6 +38,7 @@ pub struct Material {
     pub published: bool,
     pub ever_published: Option<bool>,
     pub telegram_message_id: Option<i64>,
+    pub deleted: bool,
 }
 
 #[derive(Serialize)]
@@ -51,6 +52,8 @@ pub struct FileCard<'a> {
     size: u64,
     published: bool,
     ever_published: Option<bool>,
+    origin: &'static str,
+    preview: bool,
 }
 
 impl Material {
@@ -65,12 +68,29 @@ impl Material {
             size: self.size,
             published: self.published,
             ever_published: self.ever_published,
+            origin: if self.proposal {
+                "proposal"
+            } else if self.object_key.starts_with("import/") {
+                "import"
+            } else {
+                "manual"
+            },
+            preview: matches!(self.format.as_str(), "PDF" | "DOCX"),
         }
     }
 }
 
-const WITH_SUBJECT: &str = "SELECT to_jsonb(m) || jsonb_build_object('subject', s.title)
+const WITH_SUBJECT: &str = "SELECT to_jsonb(m) || jsonb_build_object('subject', s.title, 'deleted', m.deleted_at IS NOT NULL)
     FROM materials m JOIN subjects s ON s.id = m.subject_id";
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AdminSection {
+    Queue,
+    Catalog,
+}
+
+const QUEUED: &str = "m.proposal AND NOT m.published AND m.ever_published IS FALSE";
 
 impl Db {
     pub fn new(url: String) -> Result<Self> {
@@ -94,7 +114,8 @@ impl Db {
             db.command(include_str!("../migrations/001_catalog.sql"))?;
             db.command(include_str!("../migrations/002_docx.sql"))?;
             db.command(include_str!("../migrations/003_admins.sql"))?;
-            db.command(include_str!("../migrations/004_publication_history.sql"))
+            db.command(include_str!("../migrations/004_publication_history.sql"))?;
+            db.command(include_str!("../migrations/005_material_deletion.sql"))
         })
         .await
     }
@@ -140,17 +161,37 @@ impl Db {
     }
 
     pub async fn catalog(&self, include_unpublished: bool) -> Result<Vec<Material>> {
-        self.run(move |db| {
-            db.query(
-                &format!(
-                    "{WITH_SUBJECT}
-            LEFT JOIN topics t ON t.subject_id = m.subject_id AND t.title = m.topic_title
-            WHERE m.published OR $1::boolean ORDER BY s.title, t.position, m.topic_title, m.created_at"
-                ),
-                &[if include_unpublished { "true" } else { "false" }],
-            )
-        })
+        self.list(
+            if include_unpublished {
+                "true"
+            } else {
+                "m.published"
+            },
+            false,
+        )
         .await
+    }
+
+    pub async fn admin_catalog(&self, section: Option<AdminSection>) -> Result<Vec<Material>> {
+        match section {
+            Some(AdminSection::Queue) => self.list(QUEUED, true).await,
+            Some(AdminSection::Catalog) => self.list(&format!("NOT ({QUEUED})"), false).await,
+            None => self.catalog(true).await,
+        }
+    }
+
+    async fn list(&self, filter: &str, newest: bool) -> Result<Vec<Material>> {
+        let order = if newest {
+            "m.created_at DESC, m.id"
+        } else {
+            "s.title, t.position, m.topic_title, m.created_at, m.id"
+        };
+        let sql = format!(
+            "{WITH_SUBJECT}
+            LEFT JOIN topics t ON t.subject_id = m.subject_id AND t.title = m.topic_title
+            WHERE m.deleted_at IS NULL AND ({filter}) ORDER BY {order}"
+        );
+        self.run(move |db| db.query(&sql, &[])).await
     }
 
     pub async fn find(&self, id: Uuid) -> Result<Option<Material>> {
@@ -195,7 +236,7 @@ impl Db {
                 let changed: Option<bool> = db.one(
                     "UPDATE materials SET published = $2::boolean,
                     ever_published = CASE WHEN $2::boolean THEN true ELSE ever_published END
-                    WHERE id = $1::uuid
+                    WHERE id = $1::uuid AND deleted_at IS NULL
                 RETURNING to_jsonb(true)",
                     &[&id, flag],
                 )?;
@@ -214,13 +255,31 @@ impl Db {
         .await
     }
 
+    pub async fn delete_from_catalog(&self, id: Uuid) -> Result<()> {
+        self.run(move |db| {
+            let deleted: Option<bool> = db.one(
+                &format!(
+                    "UPDATE materials m SET published = false, deleted_at = coalesce(deleted_at, now())
+                    WHERE id = $1::uuid AND NOT ({QUEUED}) RETURNING to_jsonb(true)"
+                ),
+                &[&id.to_string()],
+            )?;
+            deleted.map(|_| ()).ok_or_else(Error::missing)
+        }).await
+    }
+
     pub async fn claim_notification(&self, id: Uuid) -> Result<bool> {
         self.run(move |db| {
-            let claimed: Option<bool> = db.one("UPDATE materials SET sending_at = now() WHERE id = $1::uuid
-                AND telegram_message_id IS NULL AND (sending_at IS NULL OR sending_at < now() - interval '10 minutes')
-                RETURNING to_jsonb(true)", &[&id.to_string()])?;
+            let claimed: Option<bool> = db.one(
+                "UPDATE materials SET sending_at = now() WHERE id = $1::uuid
+                AND deleted_at IS NULL AND telegram_message_id IS NULL
+                AND (sending_at IS NULL OR sending_at < now() - interval '10 minutes')
+                RETURNING to_jsonb(true)",
+                &[&id.to_string()],
+            )?;
             Ok(claimed.is_some())
-        }).await
+        })
+        .await
     }
 
     pub async fn finish_notification(&self, id: Uuid, message: Option<i64>) -> Result<()> {

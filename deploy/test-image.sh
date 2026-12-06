@@ -32,6 +32,8 @@ if ! "${compose[@]}" up --detach --pull missing --wait --wait-timeout 90 app; th
     exit 1
 fi
 
+"${compose[@]}" exec -T app pdftoppm -v
+
 for asset in "$directory"/../web/public/assets/*; do
     name=${asset##*/}
     case "$name" in
