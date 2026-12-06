@@ -7,7 +7,10 @@ RUN pnpm install --frozen-lockfile
 COPY web/ ./
 RUN pnpm build \
     && grep -Fq '.search-box' out/_next/static/chunks/*.css \
-    && ! grep -Eq '@(apply|theme|custom-variant|variant)[[:space:]]' out/_next/static/chunks/*.css
+    && ! grep -Eq '@(apply|theme|custom-variant|variant)[[:space:]]' out/_next/static/chunks/*.css \
+    && test -s out/assets/dstu-emblem.png \
+    && test -s out/assets/books-regular.svg \
+    && test -s out/assets/golos-text-cyrillic.woff2
 
 FROM rust:1.99.0-bookworm AS backend
 WORKDIR /app

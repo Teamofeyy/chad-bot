@@ -6,6 +6,9 @@
 !web/
 web/*
 !web/app/
+!web/public/
+web/public/*
+!web/public/assets/
 !web/src/
 !web/next.config.ts
 !web/package.json

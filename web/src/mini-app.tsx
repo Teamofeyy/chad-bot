@@ -37,7 +37,6 @@ export default function MiniApp() {
   const [catalog, setCatalog] = useState<'waiting' | 'failed' | 'ready'>('waiting');
   const [stack, setStack] = useState<Screen[]>([screenRoot]);
   const [search, setSearch] = useState('');
-  const [showEmptySubjects, setShowEmptySubjects] = useState(false);
   const scroll = useRef(new WeakMap<Screen, number>());
   const active = stack.at(-1) ?? screenRoot;
   const parent = stack.at(-2);
@@ -200,8 +199,7 @@ export default function MiniApp() {
           <SearchBox search={search} setSearch={setSearch} />
         </div>
         {catalog === 'waiting' ? <Loading text="Загружаем материалы…" /> : catalog === 'failed' ? <Retry action={loadCatalog} /> :
-          <Catalog subjects={subjects} materials={materials} search={search} setSearch={setSearch} navigate={navigate}
-            showEmptySubjects={showEmptySubjects} setShowEmptySubjects={setShowEmptySubjects} />}
+          <Catalog subjects={subjects} materials={materials} search={search} setSearch={setSearch} navigate={navigate} />}
       </>}
       {active.name === 'subject' && <Subject screen={active} materials={materials} navigate={navigate} />}
       {active.name === 'topic' && <Topic screen={active} materials={materials} navigate={navigate} />}
@@ -309,19 +307,14 @@ interface CatalogProps {
   search: string;
   setSearch: (search: string) => void;
   navigate: Navigate;
-  showEmptySubjects: boolean;
-  setShowEmptySubjects: (show: boolean) => void;
 }
 
-function Catalog({ subjects, materials, search, setSearch, navigate, showEmptySubjects, setShowEmptySubjects }: CatalogProps) {
+function Catalog({ subjects, materials, search, setSearch, navigate }: CatalogProps) {
   const query = search.trim();
   const matches = searchCatalog(subjects, materials, search);
   const counts = new Map<string, number>();
   for (const file of materials) counts.set(file.subject_id, (counts.get(file.subject_id) ?? 0) + 1);
-  const filled = matches.subjects.filter(({ id }) => counts.has(id));
-  const empty = matches.subjects.filter(({ id }) => !counts.has(id));
-  const subjectRow = (subject: CatalogSubject) => <Row key={subject.id} title={subject.title}
-    detail={fileCount(counts.get(subject.id) ?? 0)} action={() => navigate({ name: 'subject', subject })} />;
+  const orderedSubjects = matches.subjects.sort((a, b) => Number(counts.has(b.id)) - Number(counts.has(a.id)));
   const total = matches.subjects.length + matches.topics.length + matches.files.length;
   const fileResults = Boolean(matches.files.length) && <section className="catalog-section">
     <h2 className="section-title">Файлы</h2>
@@ -340,9 +333,14 @@ function Catalog({ subjects, materials, search, setSearch, navigate, showEmptySu
       }}>Очистить поиск</button>
     </div>}
     {matches.exactFile && fileResults}
-    {Boolean(filled.length || (query && empty.length)) && <section className="catalog-section">
-      <h2 className="section-title">Предметы</h2>
-      <div className="stack-list">{filled.map(subjectRow)}{query && empty.map(subjectRow)}</div>
+    {Boolean(orderedSubjects.length) && <section className="catalog-section">
+      <h2 className={query ? 'section-title' : 'sr-only'}>Предметы</h2>
+      <ul className="subject-list">{orderedSubjects.map((subject) => <li key={subject.id}>
+        <button type="button" className="subject-row" onClick={() => navigate({ name: 'subject', subject })}>
+          <strong>{subject.title}</strong>
+          <small>{fileCount(counts.get(subject.id) ?? 0)}</small>
+        </button>
+      </li>)}</ul>
     </section>}
     {Boolean(matches.topics.length) && <section className="catalog-section">
       <h2 className="section-title">Темы</h2>
@@ -350,11 +348,6 @@ function Catalog({ subjects, materials, search, setSearch, navigate, showEmptySu
         action={() => navigate({ name: 'topic', file })} />)}</div>
     </section>}
     {!matches.exactFile && fileResults}
-    {!query && Boolean(empty.length) && <details className="empty-subjects" open={showEmptySubjects}
-      onToggle={(event) => setShowEmptySubjects(event.currentTarget.open)}>
-      <summary>Предметы без файлов <span className="meta">· {empty.length}</span></summary>
-      <div className="stack-list">{empty.map(subjectRow)}</div>
-    </details>}
     {!query && !materials.length && <div className="notice mt-4"><p>Здесь пока нет материалов.</p>
       <button className="button secondary" onClick={() => navigate({ name: 'offer' }, true)}>Предложить материал</button>
     </div>}
