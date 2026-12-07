@@ -22,7 +22,6 @@ type Screen =
   | { name: 'topic'; file: FileCard; target?: string }
   | { name: 'read'; file: FileCard; admin?: boolean }
   | { name: 'document'; file: FileCard; admin?: boolean }
-  | { name: 'guideDetail'; item: GuideCard }
   | { name: 'proposal'; id: string };
 
 type Navigate = (screen: Screen, replace?: boolean) => void;
@@ -182,7 +181,7 @@ export default function MiniApp() {
       {parent && <button className="back" onClick={back}>
         <Icon name="back" />{parent.name === 'catalog' ? search.trim() ? 'К результатам' : 'К материалам'
           : parent.name === 'subject' ? 'К темам' : parent.name === 'topic' ? 'К теме'
-          : parent.name === 'guide' ? 'К справочнику' : parent.name === 'proposal' ? 'К модерации'
+          : parent.name === 'proposal' ? 'К модерации'
           : parent.name === 'admin' ? parent.section === 'queue' ? 'К заявкам' : 'К каталогу' : 'Назад'}
       </button>}
       {active.name === 'catalog' && <>
@@ -210,12 +209,7 @@ export default function MiniApp() {
         </div>
         <DocumentReader file={active.file} admin={active.admin} />
       </>}
-      {active.name === 'guide' && <>
-        <Heading title="Новичкам" />
-        <div className="stack-list">{guide.map((item) => <Row key={item.title} title={item.title}
-          detail={item.subtitle} action={() => navigate({ name: 'guideDetail', item })} />)}</div>
-      </>}
-      {active.name === 'guideDetail' && <GuideDetail item={active.item} />}
+      {active.name === 'guide' && <NewcomerGuide />}
       <FileForm key="proposal-upload" {...formProps} visible={active.name === 'offer'}
         preset={active.name === 'offer' ? active.subject : undefined} />
       {active.name === 'admin' && isAdmin && <>
@@ -934,20 +928,42 @@ function Publication({ id, onChange, onRemoved, navigate }: {
   </>;
 }
 
-function GuideDetail({ item }: { item: GuideCard }) {
-  const [lead, ...paragraphs] = item.text.split('\n\n');
+function NewcomerGuide() {
   return <>
-    <Heading title={item.heading || item.title} />
-    <div className="panel prose">
-      <p>{lead}</p>
+    <Heading title="Новичкам" />
+    <div className="guide-sections">
+      {guide.map(({ icon, title, quick, items }) => <section key={icon} className="guide-section" data-tone={icon}>
+        <h2><Icon name={icon} />{title}</h2>
+        {quick && <div className="guide-quick panel">
+          <div>
+            <h3>{quick.title}</h3>
+            <p>{quick.text}</p>
+          </div>
+          <GuideAction link={quick.link} primary />
+        </div>}
+        {items.map((item) => <GuideEntry key={item.title} item={item} />)}
+      </section>)}
+    </div>
+  </>;
+}
+
+function GuideEntry({ item }: { item: GuideCard }) {
+  const [lead, ...paragraphs] = item.text?.split('\n\n') ?? [];
+  return <details className="guide-entry" name="newcomer-guide">
+    <summary>
+      <span><strong>{item.title}</strong><small>{item.subtitle}</small></span>
+      <Icon name="next" />
+    </summary>
+    <div className="guide-content prose">
+      {lead && <p>{lead}</p>}
       {item.primary && <GuideAction link={item.primary} primary />}
       {paragraphs.map((text) => <p key={text}>{text}</p>)}
       {item.links && <GuideLinks links={item.links} />}
-      {item.details?.map((detail) => <details key={detail.title}>
+      {item.details?.map((detail) => <details key={detail.title} name="newcomer-pass">
         <summary>{detail.title}</summary><p>{detail.text}</p><GuideLinks links={detail.links} />
       </details>)}
     </div>
-  </>;
+  </details>;
 }
 
 function GuideLinks({ links }: { links: GuideLink[] }) {
@@ -955,7 +971,9 @@ function GuideLinks({ links }: { links: GuideLink[] }) {
 }
 
 function GuideAction({ link: [label, url], primary = false }: { link: GuideLink; primary?: boolean }) {
+  const webLink = url.startsWith('https://');
   return <a className={primary ? 'button primary guide-primary' : 'guide-link'} href={url}
+    target={webLink ? '_blank' : undefined} rel={webLink ? 'noopener noreferrer' : undefined}
     onClick={(event) => openExternal(event, url)}>{label}</a>;
 }
 

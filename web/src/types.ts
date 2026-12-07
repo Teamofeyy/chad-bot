@@ -44,9 +44,8 @@ export type GuideLink = [label: string, url: string];
 
 export interface GuideCard {
   title: string;
-  heading?: string;
   subtitle: string;
-  text: string;
+  text?: string;
   primary?: GuideLink;
   links?: GuideLink[];
   details?: { title: string; text: string; links: GuideLink[] }[];
