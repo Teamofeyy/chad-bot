@@ -186,12 +186,15 @@ export default function MiniApp() {
           : parent.name === 'admin' ? parent.section === 'queue' ? 'К заявкам' : 'К каталогу' : 'Назад'}
       </button>}
       {active.name === 'catalog' && <>
-        <header className="catalog-brand">
-          <Brand />
-          {isAdmin && <button className="button secondary" onClick={() => navigate(adminRoot)}>Админка</button>}
-        </header>
         <div className="catalog-header">
-          <Heading title="Материалы" />
+          <div className="catalog-title">
+            <Heading title="Материалы" />
+            {isAdmin && <button className="button secondary" onClick={() => navigate(adminRoot)}>Админка</button>}
+          </div>
+          <p className="catalog-identity">
+            <img src="/assets/dstu-emblem.png" alt="ДГТУ" width="23" height="24" />
+            <span>Мировые языки и культуры · 1 курс</span>
+          </p>
           <SearchBox search={search} setSearch={setSearch} />
         </div>
         {catalog === 'waiting' ? <Loading text="Загружаем материалы…" /> : catalog === 'failed' ? <Retry action={loadCatalog} /> :
@@ -343,10 +346,15 @@ function Catalog({ subjects, materials, search, setSearch, navigate }: CatalogPr
     {Boolean(orderedSubjects.length) && <section className="catalog-section">
       <h2 className={query ? 'section-title' : 'sr-only'}>Предметы</h2>
       <ul className="subject-list">{orderedSubjects.map((subject) => <li key={subject.id}>
-        <button type="button" className="subject-card" data-tone={subjects.indexOf(subject) % 6}
-          data-empty={!counts.has(subject.id)} onClick={() => navigate({ name: 'subject', subject })}>
-          <strong>{subject.title}</strong>
-          <small>{fileCount(counts.get(subject.id) ?? 0)}</small>
+        <button type="button" className="subject-card" data-tone={subjects.indexOf(subject) % 8}
+          onClick={() => navigate({ name: 'subject', subject })}>
+          <span className="subject-card-body">
+            <span>
+              <strong>{subject.title}</strong>
+              <small>{fileCount(counts.get(subject.id) ?? 0)}</small>
+            </span>
+            <Icon name="next" />
+          </span>
         </button>
       </li>)}</ul>
     </section>}
