@@ -1,10 +1,15 @@
 {$PUBLIC_URL} {
+	@reader_assets path /pdfjs/* /_next/static/*
+	encode @reader_assets zstd gzip
 	@uploads {
 		method POST
 		path /api/materials /api/proposals
 	}
 	request_body @uploads {
-		max_size 150000000
+		# 150 MB attachment, 128 KiB of text and multipart framing.
+		max_size 150147456
 	}
-	reverse_proxy app:3000
+	reverse_proxy app.chad-bot_default:3000
 }
+
+import /etc/caddy/staging/*.caddy

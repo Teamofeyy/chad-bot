@@ -7,7 +7,7 @@ import { searchCatalog } from './catalog-search';
 import { fileLabel } from './file-label';
 import { guide } from './guide';
 import { Icon } from './icon';
-import { DocumentReader } from './document-reader';
+import { DocumentReader, loadReader } from './document-reader';
 import type { AdminMembers, AdminSection, AppConfig, AppProfile, Field, FileCard, GuideCard, GuideLink, MaterialOrigin, Subject as CatalogSubject } from './types';
 
 const tabs = [
@@ -22,7 +22,6 @@ type Screen =
   | { name: 'topic'; file: FileCard; target?: string }
   | { name: 'read'; file: FileCard; admin?: boolean }
   | { name: 'document'; file: FileCard; admin?: boolean }
-  | { name: 'guideDetail'; item: GuideCard }
   | { name: 'proposal'; id: string };
 
 type Navigate = (screen: Screen, replace?: boolean) => void;
@@ -90,10 +89,6 @@ export default function MiniApp() {
         root.style.setProperty(`--safe-${edge}`, `${inset}px`);
       }
     };
-    const updateTheme = () => {
-      const telegram = getTelegram();
-      if (telegram?.initData && telegram.colorScheme) root.dataset.theme = telegram.colorScheme;
-    };
     const updateKeyboard = () => {
       cancelAnimationFrame(keyboardFrame);
       keyboardFrame = requestAnimationFrame(() => {
@@ -113,10 +108,8 @@ export default function MiniApp() {
       telegram?.ready();
       telegram?.expand();
       updateInsets();
-      updateTheme();
       telegram?.onEvent?.('safeAreaChanged', updateInsets);
       telegram?.onEvent?.('contentSafeAreaChanged', updateInsets);
-      telegram?.onEvent?.('themeChanged', updateTheme);
       telegram?.onEvent?.('viewportChanged', updateKeyboard);
       if (localPreview || telegram?.initData) void signIn();
       else setAuth('outside');
@@ -126,13 +119,11 @@ export default function MiniApp() {
       const telegram = getTelegram();
       telegram?.offEvent?.('safeAreaChanged', updateInsets);
       telegram?.offEvent?.('contentSafeAreaChanged', updateInsets);
-      telegram?.offEvent?.('themeChanged', updateTheme);
       telegram?.offEvent?.('viewportChanged', updateKeyboard);
       viewport?.removeEventListener('resize', updateKeyboard);
       document.removeEventListener('focusin', updateKeyboard);
       document.removeEventListener('focusout', updateKeyboard);
       cancelAnimationFrame(keyboardFrame);
-      delete root.dataset.theme;
       root.removeAttribute('data-keyboard');
     };
   }, [loadConfig, signIn]);
@@ -181,26 +172,28 @@ export default function MiniApp() {
   </main>;
 
   const selectedTab = stack[0].name;
-  const formProps = { subjects, maxBytes: config.maxUploadBytes, retry: loadCatalog, loading: catalog === 'waiting' };
-  const inAdmin = active.name === 'admin' || active.name === 'publish' || active.name === 'proposal'
-    || active.name === 'members' || ((active.name === 'read' || active.name === 'document') && active.admin);
+  const formProps = {
+    subjects, maxBytes: config.maxUploadBytes, maxNoteBytes: config.maxNoteBytes ?? 128 * 1024,
+    retry: loadCatalog, loading: catalog === 'waiting',
+  };
   return <>
-    {active.name !== 'document' && <header className="top">
-      <div className="shell top-inner">
-        <Brand />
-        {isAdmin && !inAdmin && <button className="button secondary" onClick={() => navigate(adminRoot)}>Админка</button>}
-      </div>
-    </header>}
     <main className="shell content" id="content" data-document={active.name === 'document' || undefined}>
       {parent && <button className="back" onClick={back}>
         <Icon name="back" />{parent.name === 'catalog' ? search.trim() ? 'К результатам' : 'К материалам'
           : parent.name === 'subject' ? 'К темам' : parent.name === 'topic' ? 'К теме'
-          : parent.name === 'guide' ? 'К справочнику' : parent.name === 'proposal' ? 'К модерации'
+          : parent.name === 'proposal' ? 'К модерации'
           : parent.name === 'admin' ? parent.section === 'queue' ? 'К заявкам' : 'К каталогу' : 'Назад'}
       </button>}
       {active.name === 'catalog' && <>
         <div className="catalog-header">
-          <Heading title="Материалы" />
+          <div className="catalog-title">
+            <Heading title="Материалы" />
+            {isAdmin && <button className="button secondary" onClick={() => navigate(adminRoot)}>Админка</button>}
+          </div>
+          <p className="catalog-identity">
+            <img src="/assets/dstu-emblem.png" alt="ДГТУ" width="23" height="24" />
+            <span>Мировые языки и культуры · 1 курс</span>
+          </p>
           <SearchBox search={search} setSearch={setSearch} />
         </div>
         {catalog === 'waiting' ? <Loading text="Загружаем материалы…" /> : catalog === 'failed' ? <Retry action={loadCatalog} /> :
@@ -216,12 +209,7 @@ export default function MiniApp() {
         </div>
         <DocumentReader file={active.file} admin={active.admin} />
       </>}
-      {active.name === 'guide' && <>
-        <Heading title="Новичкам" />
-        <div className="stack-list">{guide.map((item) => <Row key={item.title} title={item.title}
-          detail={item.subtitle} action={() => navigate({ name: 'guideDetail', item })} />)}</div>
-      </>}
-      {active.name === 'guideDetail' && <GuideDetail item={active.item} />}
+      {active.name === 'guide' && <NewcomerGuide />}
       <FileForm key="proposal-upload" {...formProps} visible={active.name === 'offer'}
         preset={active.name === 'offer' ? active.subject : undefined} />
       {active.name === 'admin' && isAdmin && <>
@@ -352,9 +340,15 @@ function Catalog({ subjects, materials, search, setSearch, navigate }: CatalogPr
     {Boolean(orderedSubjects.length) && <section className="catalog-section">
       <h2 className={query ? 'section-title' : 'sr-only'}>Предметы</h2>
       <ul className="subject-list">{orderedSubjects.map((subject) => <li key={subject.id}>
-        <button type="button" className="subject-row" onClick={() => navigate({ name: 'subject', subject })}>
-          <strong>{subject.title}</strong>
-          <small>{fileCount(counts.get(subject.id) ?? 0)}</small>
+        <button type="button" className="subject-card" data-tone={subjects.indexOf(subject) % 8}
+          onClick={() => navigate({ name: 'subject', subject })}>
+          <span className="subject-card-body">
+            <strong>{subject.title}</strong>
+            <span className="subject-card-meta">
+              <small>{fileCount(counts.get(subject.id) ?? 0)}</small>
+              <Icon name="next" />
+            </span>
+          </span>
         </button>
       </li>)}</ul>
     </section>}
@@ -401,6 +395,10 @@ function Subject({ screen, materials, navigate }: CatalogScreenProps<'subject'>)
 function Topic({ screen, materials, navigate }: CatalogScreenProps<'topic'>) {
   const { file } = screen;
   const files = materials.filter((entry) => entry.subject_id === file.subject_id && entry.topic === file.topic);
+  const hasDocument = files.some((entry) => entry.format !== 'TXT' && canRead(entry));
+  useEffect(() => {
+    if (hasDocument) void loadReader().catch(() => {});
+  }, [hasDocument]);
   return <>
     <Heading title={file.topic} context={file.subject} />
     <h2 className="section-title">Файлы к теме</h2>
@@ -408,6 +406,7 @@ function Topic({ screen, materials, navigate }: CatalogScreenProps<'topic'>) {
     <div className="card-list">{files.map((entry) => <section key={entry.id} id={`file-${entry.id}`} tabIndex={-1}
       aria-label={entry.filename} className="panel file-card">
       <FileSummary file={entry} />
+      {entry.has_note && <MaterialNote id={entry.id} />}
       <div className="file-actions">
         <OpenFile file={entry} navigate={navigate} />
         <Download file={entry} primary={!canRead(entry)} />
@@ -428,6 +427,27 @@ function FileMetadata({ file }: { file: FileCard }) {
     <p>{fileLabel(file).kind} · {file.format} · {sizeLabel(file.size)}</p>
     <p className="meta">{file.filename}</p>
   </div>;
+}
+
+function MaterialNote({ id, admin = false }: { id: string; admin?: boolean }) {
+  const [open, setOpen] = useState(admin);
+  const [state, setState] = useState<LoadState<string> | null>(null);
+  const load = useCallback(() => {
+    setState({ status: 'loading' });
+    api(`/materials/${id}/note${admin ? '?admin=true' : ''}`)
+      .then((response) => response.text())
+      .then((data) => setState({ status: 'ready', data }))
+      .catch((error) => setState({ status: 'failed', error: errorMessage(error, 'Не удалось загрузить текст.') }));
+  }, [id, admin]);
+  useEffect(() => {
+    if (open && !state) load();
+  }, [open, state, load]);
+  return <details className="material-note" open={open} onToggle={(event) => setOpen(event.currentTarget.open)}>
+    <summary>Текст материала</summary>
+    {!state || state.status === 'loading' ? <Loading text="Загружаем текст…" />
+      : state.status === 'failed' ? <Retry action={load} text={state.error} />
+        : <p className="reader">{state.data}</p>}
+  </details>;
 }
 
 function canRead(file: FileCard) {
@@ -515,6 +535,7 @@ interface FileFormProps {
   subjects: CatalogSubject[];
   preset?: string;
   maxBytes: number;
+  maxNoteBytes: number;
   onDone?: () => void;
   admin?: boolean;
   visible?: boolean;
@@ -522,12 +543,11 @@ interface FileFormProps {
   loading: boolean;
 }
 
-function FileForm({ subjects, preset = '', maxBytes, onDone, admin = false, visible = true, retry, loading }: FileFormProps) {
+function FileForm({ subjects, preset = '', maxBytes, maxNoteBytes, onDone, admin = false, visible = true, retry, loading }: FileFormProps) {
   const [subject, setSubject] = useState(preset);
   const [choice, setChoice] = useState('');
   const [title, setTitle] = useState('');
   const [file, setFile] = useState<File | null>(null);
-  const [fromText, setFromText] = useState(false);
   const [text, setText] = useState('');
   const [progress, setProgress] = useState<number | null>(null);
   const [error, setError] = useState<{ message: string; field?: Field } | null>(null);
@@ -546,10 +566,10 @@ function FileForm({ subjects, preset = '', maxBytes, onDone, admin = false, visi
 
   useEffect(() => {
     if (!visible || !error?.field) return;
-    const target = error.field === 'file' ? (fromText ? 'pasted-text' : 'choose-file')
+    const target = error.field === 'file' ? 'choose-file' : error.field === 'text' ? 'pasted-text'
       : error.field === 'topic' && choice === '__new' ? 'topic-name' : error.field;
     document.getElementById(target)?.focus();
-  }, [error, choice, fromText, visible]);
+  }, [error, choice, visible]);
 
   useEffect(() => {
     if (submitted && visible) success.current?.querySelector('h1')?.focus({ preventScroll: true });
@@ -560,9 +580,13 @@ function FileForm({ subjects, preset = '', maxBytes, onDone, admin = false, visi
     if (busy) return;
     if (!subject) return setError({ field: 'subject', message: 'Выбери предмет.' });
     if (!topic) return setError({ field: 'topic', message: 'Выбери или укажи тему.' });
+    const hasText = !admin && Boolean(text.trim());
+    const note = file && hasText ? text : '';
+    if (note && new Blob([note]).size > maxNoteBytes) {
+      return setError({ field: 'text', message: `Текст больше ${sizeLabel(maxNoteBytes)}. Сократи его.` });
+    }
     let attachment = file;
-    if (fromText) {
-      if (!text.trim()) return setError({ field: 'file', message: 'Вставь или напиши текст.' });
+    if (!attachment && hasText) {
       if (pasted.current?.text !== text || pasted.current.topic !== topic) {
         const plainName = topic.replace(/[<>:"/\\|?*\p{Cc}]/gu, ' ').replace(/\s+/gu, ' ').trim();
         const stem = Array.from(plainName).slice(0, 60).join('').replace(/[\s.]+$/u, '');
@@ -571,12 +595,14 @@ function FileForm({ subjects, preset = '', maxBytes, onDone, admin = false, visi
       }
       attachment = pasted.current.file;
     }
-    if (!attachment) return setError({ field: 'file', message: 'Прикрепи файл.' });
+    if (!attachment) return setError(admin
+      ? { field: 'file', message: 'Прикрепи файл.' }
+      : { field: 'text', message: 'Напиши текст или прикрепи файл.' });
     if (!/\.(pdf|pptx|docx|txt)$/i.test(attachment.name)) return setError({ field: 'file', message: 'Поддерживаются PDF, PPTX, DOCX и TXT.' });
     if (attachment.size === 0) return setError({ field: 'file', message: 'Файл пустой. Выбери другой файл.' });
-    if (attachment.size > maxBytes) return setError({ field: 'file', message: fromText
+    if (attachment.size > maxBytes) return setError({ field: file ? 'file' : 'text', message: !file
       ? `Текст больше ${sizeLabel(maxBytes)}. Сократи его.` : `Файл больше ${sizeLabel(maxBytes)}. Выбери файл меньшего размера.` });
-    const fields = JSON.stringify([subject, topic]);
+    const fields = JSON.stringify([subject, topic, note]);
     const fileKeys = keys.current.get(attachment) ?? new Map<string, string>();
     const key = fileKeys.get(fields) ?? crypto.randomUUID();
     fileKeys.set(fields, key);
@@ -584,7 +610,7 @@ function FileForm({ subjects, preset = '', maxBytes, onDone, admin = false, visi
     setProgress(0);
     setError(null);
     try {
-      await upload(admin ? '/materials' : '/proposals', subject, topic, attachment, key, setProgress);
+      await upload(admin ? '/materials' : '/proposals', subject, topic, attachment, note, key, setProgress);
       keys.current = new WeakMap();
       pasted.current = null;
       setSubject('');
@@ -595,7 +621,11 @@ function FileForm({ subjects, preset = '', maxBytes, onDone, admin = false, visi
       if (admin) onDone?.();
       else setSubmitted(true);
     } catch (failure) {
-      setError(failure instanceof ApiError ? failure : { message: errorMessage(failure, 'Не удалось отправить. Проверь интернет и попробуй ещё раз.') });
+      if (failure instanceof ApiError) {
+        setError({ message: failure.message, field: !file && failure.field === 'file' ? 'text' : failure.field });
+      } else {
+        setError({ message: errorMessage(failure, 'Не удалось отправить. Проверь интернет и попробуй ещё раз.') });
+      }
     } finally {
       setProgress(null);
     }
@@ -640,23 +670,16 @@ function FileForm({ subjects, preset = '', maxBytes, onDone, admin = false, visi
             </>}
             {fieldError('topic')}
           </div>
-          {!admin && <fieldset className="form-source">
-            <legend>Материал</legend>
-            <label><input type="radio" name="source" checked={!fromText}
-              onChange={() => { setFromText(false); setError(null); }} />Файл</label>
-            <label><input type="radio" name="source" checked={fromText}
-              onChange={() => { setFromText(true); setError(null); }} />Вставить текст</label>
-          </fieldset>}
-          {fromText ? <div className="form-group">
+          {!admin && <div className="form-group">
             <label htmlFor="pasted-text">Текст материала</label>
-            <textarea id="pasted-text" rows={6} required value={text} placeholder="Вставь или напиши текст"
-              aria-invalid={error?.field === 'file'}
-              aria-describedby={error?.field === 'file' ? 'pasted-text-help file-error' : 'pasted-text-help'}
+            <textarea id="pasted-text" rows={4} value={text} placeholder="Напиши или вставь конспект"
+              aria-invalid={error?.field === 'text'}
+              aria-describedby={error?.field === 'text' ? 'text-error' : undefined}
               onChange={(event) => { setText(event.target.value); setError(null); }} />
-            <p className="meta" id="pasted-text-help">Текст сохранится как TXT.</p>
-            {fieldError('file')}
-          </div> : <div className="form-group">
-            {admin && <label htmlFor="attachment">Файл</label>}
+            {fieldError('text')}
+          </div>}
+          <div className="form-group">
+            <label htmlFor="attachment">Файл{!admin && <span className="meta font-normal"> · можно отправить отдельно</span>}</label>
             <div className="file-picker" data-invalid={error?.field === 'file'}>
               <span className="meta" id="file-types">PDF, PPTX, DOCX или TXT · до {sizeLabel(maxBytes)}</span>
               <input id="attachment" ref={input} hidden type="file" accept=".pdf,.pptx,.docx,.txt"
@@ -665,12 +688,12 @@ function FileForm({ subjects, preset = '', maxBytes, onDone, admin = false, visi
               <div className="actions">
                 <button type="button" id="choose-file" className="button secondary"
                   aria-describedby={['file-types', file && 'picked-file', error?.field === 'file' && 'file-error'].filter(Boolean).join(' ')}
-                  onClick={() => input.current?.click()}><Icon name="plus" />{file ? 'Заменить файл' : 'Выбрать файл'}</button>
+                  onClick={() => input.current?.click()}><Icon name="plus" />{file ? 'Заменить файл' : 'Прикрепить файл'}</button>
                 {file && <button type="button" className="quiet" onClick={() => { if (input.current) input.current.value = ''; setFile(null); setError(null); }}>Убрать файл</button>}
               </div>
               {fieldError('file')}
             </div>
-          </div>}
+          </div>
           {error && !error.field && <p className="field-error" role="alert">{error.message}</p>}
           <button type="submit" className="button primary submit">
             <Icon name="upload" />{busy ? progress >= 100 ? 'Ждём подтверждения…' : 'Загружаем файл…'
@@ -879,7 +902,7 @@ function Publication({ id, onChange, onRemoved, navigate }: {
   const pending = file.origin === 'proposal' && file.ever_published === false && !file.published;
   return <>
     <Heading title={file.topic} context={file.subject} />
-    <section className="panel file-card">
+    <section key={file.id} className="panel file-card">
       <FileSummary file={file} />
       <div className="flex flex-wrap items-center gap-2">
         <PublicationStatus file={file} />
@@ -892,6 +915,7 @@ function Publication({ id, onChange, onRemoved, navigate }: {
           label={!canRead(file) ? 'Скачать файл для проверки' : undefined} />
         <button className="button secondary" disabled={busy} onClick={toggle}>{file.published ? 'Снять с публикации' : 'Опубликовать'}</button>
       </div>
+      {file.has_note && <MaterialNote id={file.id} admin />}
       {!pending && <div className="remove-material">
         <button className="button danger" disabled={busy} onClick={() => setConfirmRemoval(true)}>Удалить из каталога</button>
       </div>}
@@ -904,20 +928,42 @@ function Publication({ id, onChange, onRemoved, navigate }: {
   </>;
 }
 
-function GuideDetail({ item }: { item: GuideCard }) {
-  const [lead, ...paragraphs] = item.text.split('\n\n');
+function NewcomerGuide() {
   return <>
-    <Heading title={item.heading || item.title} />
-    <div className="panel prose">
-      <p>{lead}</p>
+    <Heading title="Новичкам" />
+    <div className="guide-sections">
+      {guide.map(({ icon, title, quick, items }) => <section key={icon} className="guide-section" data-tone={icon}>
+        <h2><Icon name={icon} />{title}</h2>
+        {quick && <div className="guide-quick panel">
+          <div>
+            <h3>{quick.title}</h3>
+            <p>{quick.text}</p>
+          </div>
+          <GuideAction link={quick.link} primary />
+        </div>}
+        {items.map((item) => <GuideEntry key={item.title} item={item} />)}
+      </section>)}
+    </div>
+  </>;
+}
+
+function GuideEntry({ item }: { item: GuideCard }) {
+  const [lead, ...paragraphs] = item.text?.split('\n\n') ?? [];
+  return <details className="guide-entry" name="newcomer-guide">
+    <summary>
+      <span><strong>{item.title}</strong><small>{item.subtitle}</small></span>
+      <Icon name="next" />
+    </summary>
+    <div className="guide-content prose">
+      {lead && <p>{lead}</p>}
       {item.primary && <GuideAction link={item.primary} primary />}
       {paragraphs.map((text) => <p key={text}>{text}</p>)}
       {item.links && <GuideLinks links={item.links} />}
-      {item.details?.map((detail) => <details key={detail.title}>
+      {item.details?.map((detail) => <details key={detail.title} name="newcomer-pass">
         <summary>{detail.title}</summary><p>{detail.text}</p><GuideLinks links={detail.links} />
       </details>)}
     </div>
-  </>;
+  </details>;
 }
 
 function GuideLinks({ links }: { links: GuideLink[] }) {
@@ -925,7 +971,9 @@ function GuideLinks({ links }: { links: GuideLink[] }) {
 }
 
 function GuideAction({ link: [label, url], primary = false }: { link: GuideLink; primary?: boolean }) {
+  const webLink = url.startsWith('https://');
   return <a className={primary ? 'button primary guide-primary' : 'guide-link'} href={url}
+    target={webLink ? '_blank' : undefined} rel={webLink ? 'noopener noreferrer' : undefined}
     onClick={(event) => openExternal(event, url)}>{label}</a>;
 }
 

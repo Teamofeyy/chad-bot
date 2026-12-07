@@ -1,0 +1,12 @@
+services:
+  caddy:
+    networks:
+      - default
+      - staging-edge
+    volumes:
+      - ${CHAD_STAGING_CADDY_DIR:?Set CHAD_STAGING_CADDY_DIR}:/etc/caddy/staging:ro
+
+networks:
+  staging-edge:
+    external: true
+    name: chad-bot-staging-edge

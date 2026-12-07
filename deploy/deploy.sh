@@ -20,8 +20,13 @@ fi
 compose() {
     local directory=$1
     shift
+    local -a config=(-f "$directory/compose.yaml")
+    if [[ -f "$root/staging/site.caddy" && -f "$directory/compose.edge.yaml" ]]; then
+        export CHAD_STAGING_CADDY_DIR="$root/staging"
+        config+=(-f "$directory/compose.edge.yaml")
+    fi
     docker compose --project-name chad-bot --env-file "$root/.env" \
-        --env-file "$directory/image.env" -f "$directory/compose.yaml" "$@"
+        --env-file "$directory/image.env" "${config[@]}" "$@"
 }
 
 previous=$(readlink "$root/current" || true)

@@ -15,7 +15,7 @@ const isOwner = options.get('admin') === '1';
 const isAdmin = isOwner || options.get('admin') === 'member';
 const adminMembers = new Set(['1001']);
 let failUpload = options.get('failUpload') === '1';
-const entries = new Map<string, { card: FileCard; source: File | string }>();
+const entries = new Map<string, { card: FileCard; source: File | string; note: string }>();
 const deleted = new Set<string>();
 const fixtures: [id: string, subject: string, topicIndex: number, filename: string, text: string, published: boolean][] = [
   ['demo-linguistics', 'linguistics', 0, 'Языкознание.txt', 'Языкознание как наука\n\nЯзыкознание изучает устройство языка, его развитие и употребление. Вводная лекция знакомит с тем, какие вопросы задают лингвисты.\n\nДля обсуждения на занятии\n\nЧем язык отличается от отдельного высказывания? Какие данные помогают сравнивать языки?', true],
@@ -49,11 +49,12 @@ function fileCard(id: string, subjectId: string, topic: string, file: Pick<File,
   };
 }
 
-function save(card: FileCard, source: File | string) {
-  entries.set(card.id, { card, source });
+function save(card: FileCard, source: File | string, note = '') {
+  const saved = { ...card, has_note: Boolean(note) };
+  entries.set(card.id, { card: saved, source, note });
   const subject = subjects.find(({ id }) => id === card.subject_id);
   if (card.published && subject && !subject.topics.includes(card.topic)) subject.topics.push(card.topic);
-  return card;
+  return saved;
 }
 
 save({
@@ -87,7 +88,7 @@ export function documentSource(id: string, admin: boolean) {
   throw new Error('Материал сейчас недоступен.');
 }
 
-export async function upload(path: UploadPath, subject: string, topic: string, file: File, key: string, onProgress: (progress: number) => void) {
+export async function upload(path: UploadPath, subject: string, topic: string, file: File, note: string, key: string, onProgress: (progress: number) => void) {
   if (path === '/materials' && !isAdmin) throw new Error('Доступ только для администратора.');
   await new Promise((resolve) => setTimeout(resolve, 350));
   onProgress(60);
@@ -95,7 +96,7 @@ export async function upload(path: UploadPath, subject: string, topic: string, f
   onProgress(100);
   await new Promise((resolve) => setTimeout(resolve, 850));
   if (deleted.has(key)) throw new Error('Материал сейчас недоступен.');
-  const card = entries.get(key)?.card ?? save(fileCard(key, subject, topic, file, path === '/materials'), file);
+  const card = entries.get(key)?.card ?? save(fileCard(key, subject, topic, file, path === '/materials'), file, note);
   if (path === '/proposals' && failUpload) {
     failUpload = false;
     throw new Error('Не удалось отправить. Попробуй ещё раз.');
@@ -106,7 +107,7 @@ export async function upload(path: UploadPath, subject: string, topic: string, f
 export async function request(path: string, requestOptions: RequestInit) {
   const route = new URL(path, location.origin);
   switch (route.pathname) {
-    case '/config': return Response.json({ maxUploadBytes: 150_000_000 });
+    case '/config': return Response.json({ maxUploadBytes: 150_000_000, maxNoteBytes: 128 * 1024 });
     case '/me': return Response.json({ isAdmin, canManageAdmins: isOwner });
     case '/subjects': return Response.json(subjects);
     case '/materials': return Response.json([...entries.values()].map(({ card }) => card).filter(({ published }) => published));
@@ -144,7 +145,7 @@ export async function request(path: string, requestOptions: RequestInit) {
       const { published } = JSON.parse(typeof requestOptions.body === 'string' ? requestOptions.body : '{}');
       if (typeof published !== 'boolean') return Response.json({ message: 'Не удалось сохранить изменения.' }, { status: 400 });
       const card = { ...entry.card, published, ever_published: published ? true : entry.card.ever_published };
-      return Response.json(save(card, entry.source));
+      return Response.json(save(card, entry.source, entry.note));
     }
     return Response.json({ file: entry.card, sender: 'Локальный просмотр' });
   }
@@ -153,6 +154,7 @@ export async function request(path: string, requestOptions: RequestInit) {
     return Response.json({ message: 'Доступ только для администратора.' }, { status: 403 });
   }
   if (area === 'materials' && entry && (entry.card.published || privileged)) {
+    if (action === 'note' && entry.note) return new Response(entry.note);
     if (action === 'text' && entry.card.format === 'TXT' && typeof entry.source !== 'string') return new Response(entry.source);
     if (action === 'link') {
       const url = typeof entry.source === 'string' ? entry.source : URL.createObjectURL(entry.source);

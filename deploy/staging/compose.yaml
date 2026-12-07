@@ -1,0 +1,33 @@
+services:
+  app:
+    extends:
+      file: ../compose.yaml
+      service: app
+    cpus: 0.75
+    mem_limit: 1g
+    networks:
+      default:
+      staging-edge:
+        aliases:
+          - chad-bot-staging-app
+
+  postgres:
+    extends:
+      file: ../compose.yaml
+      service: postgres
+    mem_limit: 384m
+
+  rustfs:
+    extends:
+      file: ../compose.yaml
+      service: rustfs
+    mem_limit: 512m
+
+networks:
+  staging-edge:
+    external: true
+    name: chad-bot-staging-edge
+
+volumes:
+  postgres-data:
+  rustfs-data:

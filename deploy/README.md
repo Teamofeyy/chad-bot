@@ -65,6 +65,8 @@ awk -v host='203.0.113.10' '{print host, $1, $2}' /etc/ssh/ssh_host_ed25519_key.
 
 Pull request запускает проверки. Push в `main` или ручной запуск **CI and deploy** для `main` после проверок собирает образ `linux/amd64` и публикует его с тегом SHA коммита. Перед выкладкой workflow запускает этот образ по digest в отдельной сети и сверяет по HTTP содержимое и тип эмблемы, иконок и шрифтов. SSH-деплой стартует только после успешной проверки. Caddy принимает запросы на `80` и `443`. PostgreSQL, RustFS и порт приложения доступны в сети Compose.
 
+Для ручной выкладки в production выбери ветку `main` и `target=production`. По умолчанию ручной запуск использует staging.
+
 Чтобы повторить проверку с локальной сборкой, запусти из корня репозитория:
 
 ```bash
@@ -75,6 +77,40 @@ bash deploy/test-image.sh chad-bot:release-check
 При первом запуске скрипт создаёт `/root/chad-bot/.env` с правами `600`, генерирует пароль PostgreSQL и ключи RustFS. Следующие релизы используют этот же файл. Храни его вместе с резервными копиями: там находятся ключи к данным. Параметры Telegram и домена поступают из GitHub в каждом релизе.
 
 Скрипт ждёт готовности контейнеров и проверяет `/health` через локальный Caddy с публичным сертификатом. При сбое он восстанавливает предыдущий успешный релиз, если тот есть. Именованные тома PostgreSQL, RustFS и Caddy используются всеми релизами. Откат приложения использует текущие данные из этих томов.
+
+## Тестовый бот на том же VPS
+
+Стенд запускается отдельным Compose-проектом `chad-bot-staging` в `/root/chad-bot-staging`. У него свои секреты, PostgreSQL, RustFS и тома. PostgreSQL и RustFS стенда доступны только в его внутренней сети. Тестовое приложение и общий Caddy соединяются отдельной Docker-сетью. При первом запуске четыре примера импортируются из пакета тестового релиза. Образ стенда получает тег `staging-<SHA>`.
+
+1. Создай отдельного бота командой `/newbot` в BotFather. Сохрани его токен как `STAGING_BOT_TOKEN` в GitHub Environment `staging` и отправь новому боту `/start` из личного чата администратора.
+2. Направь тестовый поддомен на IP того же VPS. Например, создай DNS-запись `A` для `staging.example.org`. Caddy выпустит сертификат через уже открытые порты `80` и `443`.
+3. В Environment `staging` задай переменные `STAGING_PUBLIC_URL` с адресом `https://staging.example.org`, `STAGING_BOT_USERNAME` с именем бота без `@` и `STAGING_ADMIN_ID` с числовым Telegram ID главного администратора. CI использует существующие настройки Docker Hub и SSH. Если ключи VPS хранятся только в Environment `production`, предоставь те же настройки или отдельный ключ для `staging`.
+4. Отправь изменения в отдельную ветку, запусти **CI and deploy** для этой ветки с `target=staging` и дождись готовности контейнеров. Для ветки `test/reader` команда выглядит как `gh workflow run release.yml --ref test/reader -f target=staging`. Публикация ветки `main` по-прежнему запускает production. [Ручной запуск workflow](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/manually-run-a-workflow)
+5. Workflow проверяет конфигурацию Caddy, подключает прокси к тестовой сети и выполняет горячую перезагрузку для тестового домена. После этого он проверяет HTTPS и кнопку меню нового бота. При необходимости маршрут можно восстановить с VPS из-под пользователя, которому принадлежит production Compose-проект.
+
+   ```bash
+   export PATH="/nix/var/nix/profiles/chad-bot/bin:$PATH"
+   bash "$HOME/chad-bot-staging/current/staging/enable-edge.sh"
+   ```
+
+Фрагмент маршрута сохраняется в `/root/chad-bot/staging/site.caddy`. Следующие production-релизы с этой конфигурацией подключают его автоматически. Если текущий старый контейнер Caddy перезапустился до такого релиза, повтори `enable-edge.sh`. При смене тестового домена повтори шаги с DNS и прокси.
+
+Затем открой нового бота в Telegram. Проверь PDF, DOCX и PPTX из тестового каталога, отправь заявку из текста и файла и опубликуй её. Время первого отображения замерь отдельно для только что загруженного Office-файла и для уже подготовленной копии.
+
+Для предварительной подготовки опубликованных DOCX и PPTX после крупного импорта можно запустить команду в тестовом проекте. Пока идёт пакетная конвертация, оставь тестовое приложение выключенным, чтобы оно не конвертировало те же файлы параллельно.
+
+```bash
+cd "$HOME/chad-bot-staging"
+export PATH="/nix/var/nix/profiles/chad-bot/bin:$PATH"
+compose=(docker compose -p chad-bot-staging --env-file .env --env-file current/image.env -f current/staging/compose.yaml)
+"${compose[@]}" stop app
+status=0
+"${compose[@]}" run --rm --no-deps -T app linguistics-mini-app prepare-documents || status=$?
+"${compose[@]}" up -d --wait app
+echo "Код пакетной подготовки: $status"
+```
+
+Копии для читалки хранятся в RustFS и переживают пересоздание контейнера. Сборку и выкладку запускает GitHub Actions. Пакетное преобразование идёт на VPS и занимает место в тестовом бакете.
 
 ## Массовый импорт
 

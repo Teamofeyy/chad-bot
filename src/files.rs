@@ -5,7 +5,7 @@ use std::{
 
 use axum::{
     body::Body,
-    http::{HeaderMap, StatusCode},
+    http::{HeaderMap, StatusCode, header},
 };
 use futures_util::StreamExt;
 use percent_encoding::percent_decode_str;
@@ -19,6 +19,8 @@ use crate::{
 };
 
 pub const MAX_BYTES: u64 = 150_000_000;
+pub const MAX_NOTE_BYTES: u64 = 128 * 1024;
+const MAX_MULTIPART_BYTES: u64 = MAX_BYTES + MAX_NOTE_BYTES + 16 * 1024;
 
 pub struct Upload {
     pub name: String,
@@ -53,6 +55,73 @@ pub fn media_type(format: &str) -> &'static str {
         "DOCX" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
         _ => "text/plain; charset=utf-8",
     }
+}
+
+pub async fn receive_proposal(headers: &HeaderMap, body: Body) -> Result<(Upload, Option<String>)> {
+    let content_type = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or_default();
+    if !content_type.starts_with("multipart/form-data") {
+        return Ok((receive(headers, body).await?, None));
+    }
+
+    fn invalid_form() -> Error {
+        Error::new(
+            StatusCode::BAD_REQUEST,
+            "Не удалось прочитать отправку. Попробуй ещё раз.",
+        )
+    }
+
+    let boundary = multer::parse_boundary(content_type).map_err(|_| invalid_form())?;
+    let limits = multer::SizeLimit::new()
+        .whole_stream(MAX_MULTIPART_BYTES)
+        .for_field("text", MAX_NOTE_BYTES);
+    let constraints = multer::Constraints::new()
+        .allowed_fields(vec!["text", "file"])
+        .size_limit(limits);
+    let mut parts =
+        multer::Multipart::with_constraints(body.into_data_stream(), boundary, constraints);
+    let text = parts
+        .next_field()
+        .await
+        .map_err(|_| invalid_form())?
+        .filter(|field| field.name() == Some("text"))
+        .ok_or_else(invalid_form)?;
+    let bytes = text.bytes().await.map_err(|error| match error {
+        multer::Error::FieldSizeExceeded { .. } => Error::field(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "text",
+            "Текст больше 128 КБ. Сократи его.",
+        ),
+        _ => invalid_form(),
+    })?;
+    let note = std::str::from_utf8(&bytes)
+        .ok()
+        .filter(|value| !value.trim().is_empty() && !value.contains('\0'))
+        .ok_or_else(|| Error::field(StatusCode::BAD_REQUEST, "text", "Проверь текст материала."))?
+        .to_owned();
+
+    let file = parts
+        .next_field()
+        .await
+        .map_err(|_| invalid_form())?
+        .filter(|field| field.name() == Some("file"))
+        .ok_or_else(|| file_error(StatusCode::BAD_REQUEST, "Прикрепи файл."))?;
+    let mut file_headers = HeaderMap::new();
+    if let Some(name) = headers.get("x-file-name") {
+        file_headers.insert("x-file-name", name.clone());
+    }
+    let upload = receive(&file_headers, Body::from_stream(file)).await?;
+    if parts
+        .next_field()
+        .await
+        .map_err(|_| invalid_form())?
+        .is_some()
+    {
+        return Err(invalid_form());
+    }
+    Ok((upload, Some(note)))
 }
 
 pub async fn receive(headers: &HeaderMap, body: Body) -> Result<Upload> {

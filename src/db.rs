@@ -20,7 +20,7 @@ pub struct Subject {
     topics: Vec<String>,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 pub struct Material {
     pub id: Uuid,
     pub owner_id: i64,
@@ -30,6 +30,7 @@ pub struct Material {
     pub subject: String,
     pub topic_title: String,
     pub filename: String,
+    pub note: Option<String>,
     pub format: String,
     pub size: u64,
     pub sha256: String,
@@ -54,6 +55,7 @@ pub struct FileCard<'a> {
     ever_published: Option<bool>,
     origin: &'static str,
     preview: bool,
+    has_note: bool,
 }
 
 impl Material {
@@ -76,6 +78,7 @@ impl Material {
                 "manual"
             },
             preview: matches!(self.format.as_str(), "PDF" | "DOCX"),
+            has_note: self.note.is_some(),
         }
     }
 }
@@ -115,7 +118,8 @@ impl Db {
             db.command(include_str!("../migrations/002_docx.sql"))?;
             db.command(include_str!("../migrations/003_admins.sql"))?;
             db.command(include_str!("../migrations/004_publication_history.sql"))?;
-            db.command(include_str!("../migrations/005_material_deletion.sql"))
+            db.command(include_str!("../migrations/005_material_deletion.sql"))?;
+            db.command(include_str!("../migrations/006_material_note.sql"))
         })
         .await
     }
@@ -213,12 +217,12 @@ impl Db {
             let published = if material.published { "true" } else { "false" };
             db.transaction(|| {
                 let inserted: Option<bool> = db.one("INSERT INTO materials
-                    (id, owner_id, sender_name, sender_username, subject_id, topic_title, filename, format, size, sha256, object_key, proposal, published, ever_published)
-                    VALUES ($1::uuid, $2::bigint, $3, nullif($4, ''), $5, $6, $7, $8, $9::bigint, $10, $11, $12::boolean, $13::boolean, $13::boolean)
+                    (id, owner_id, sender_name, sender_username, subject_id, topic_title, filename, format, size, sha256, object_key, proposal, published, ever_published, note)
+                    VALUES ($1::uuid, $2::bigint, $3, nullif($4, ''), $5, $6, $7, $8, $9::bigint, $10, $11, $12::boolean, $13::boolean, $13::boolean, nullif($14, ''))
                     ON CONFLICT (id) DO NOTHING RETURNING to_jsonb(true)", &[
                     &id, &owner, &material.sender_name, material.sender_username.as_deref().unwrap_or(""),
                     &material.subject_id, &material.topic_title, &material.filename, &material.format,
-                    &size, &material.sha256, &material.object_key, proposal, published,
+                    &size, &material.sha256, &material.object_key, proposal, published, material.note.as_deref().unwrap_or(""),
                 ])?;
                 if inserted.is_some() && material.published {
                     db.add_topic(&material.subject_id, &material.topic_title)?;

@@ -92,18 +92,39 @@ impl Storage {
     }
 
     pub async fn get(&self, key: &str, range: Option<&str>) -> Result<Response> {
+        self.get_optional(key, range)
+            .await?
+            .ok_or_else(Error::missing)
+    }
+
+    pub async fn get_optional(&self, key: &str, range: Option<&str>) -> Result<Option<Response>> {
         let mut request = self.request(Method::GET, key, EMPTY_HASH)?;
         if let Some(range) = range {
             request = request.header("range", range);
         }
         let response = request.send().await.map_err(storage_error)?;
         if response.status() == StatusCode::NOT_FOUND {
-            return Err(Error::missing());
+            return Ok(None);
         }
         if response.status() == StatusCode::RANGE_NOT_SATISFIABLE {
-            return Ok(response);
+            return Ok(Some(response));
         }
-        response.error_for_status().map_err(storage_error)
+        response.error_for_status().map(Some).map_err(storage_error)
+    }
+
+    pub async fn exists(&self, key: &str) -> Result<bool> {
+        let response = self
+            .request(Method::HEAD, key, EMPTY_HASH)?
+            .send()
+            .await
+            .map_err(storage_error)?;
+        if response.status() == StatusCode::NOT_FOUND {
+            return Ok(false);
+        }
+        response
+            .error_for_status()
+            .map(|_| true)
+            .map_err(storage_error)
     }
 
     pub async fn copy_to(&self, key: &str, expected: u64, destination: &Path) -> Result<()> {
