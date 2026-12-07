@@ -127,7 +127,7 @@
   .stack-list .row + .row, .member-list li + li { @apply border-t border-line; }
   .stack-list .row:first-child { @apply rounded-t-lg; }
   .stack-list .row:last-child { @apply rounded-b-lg; }
-  .subject-list { @apply grid gap-2.5 sm:grid-cols-2; }
+  .subject-list { @apply grid gap-3 min-[320px]:grid-cols-2 sm:gap-4; }
   .subject-card {
     @apply flex h-full w-full flex-col overflow-hidden rounded-xl border border-line bg-surface text-left text-ink;
     --subject-cover: #7bacf5;
@@ -135,8 +135,8 @@
   }
   .subject-card::before {
     content: "";
-    @apply block h-[22px] w-full shrink-0;
-    background: var(--subject-pattern) 0 0 / 80px 100%, var(--subject-cover);
+    @apply block h-9 w-full shrink-0 sm:h-11;
+    background: var(--subject-pattern) 0 0 / 96px 100%, var(--subject-cover);
   }
   .subject-card[data-tone="1"] { --subject-cover: #50c8b3; }
   .subject-card[data-tone="2"] { --subject-cover: #b29aee; }
@@ -151,11 +151,11 @@
   .subject-card[data-tone="2"], .subject-card[data-tone="5"] {
     --subject-pattern: linear-gradient(90deg, #fff3 25%, transparent 25% 50%, #133f7a18 50% 75%, transparent 75%);
   }
-  .subject-card-body { @apply flex w-full flex-1 items-center justify-between gap-3 px-3 py-2; }
-  .subject-card-body > span { @apply min-w-0; }
-  .subject-card-body > .icon { @apply shrink-0 text-accent; }
+  .subject-card-body { @apply flex min-h-20 w-full flex-1 flex-col justify-between gap-2 px-3 py-3 sm:px-4 sm:py-3.5; }
+  .subject-card-meta { @apply flex items-center justify-between gap-2; }
+  .subject-card-meta .icon { @apply shrink-0 text-accent; }
   .subject-card strong { @apply block text-[0.9375rem] leading-snug font-semibold; }
-  .subject-card small { @apply mt-0.5 block text-xs text-muted tabular-nums; }
+  .subject-card small { @apply text-xs text-muted tabular-nums; }
   .subject-card:hover, .subject-card:active {
     @apply bg-tint;
     border-color: var(--control-line);

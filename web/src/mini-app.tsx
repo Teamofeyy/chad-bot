@@ -349,11 +349,11 @@ function Catalog({ subjects, materials, search, setSearch, navigate }: CatalogPr
         <button type="button" className="subject-card" data-tone={subjects.indexOf(subject) % 8}
           onClick={() => navigate({ name: 'subject', subject })}>
           <span className="subject-card-body">
-            <span>
-              <strong>{subject.title}</strong>
+            <strong>{subject.title}</strong>
+            <span className="subject-card-meta">
               <small>{fileCount(counts.get(subject.id) ?? 0)}</small>
+              <Icon name="next" />
             </span>
-            <Icon name="next" />
           </span>
         </button>
       </li>)}</ul>
