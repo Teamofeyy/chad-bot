@@ -37,7 +37,10 @@ $stage_url {
 }
 EOF
 {
-    docker exec "$caddy" cat /etc/caddy/Caddyfile | sed '/^import \/etc\/caddy\/staging\/\*\.caddy$/d'
+    # Older production releases still use the ambiguous service name.
+    docker exec "$caddy" cat /etc/caddy/Caddyfile | sed \
+        -e '/^import \/etc\/caddy\/staging\/\*\.caddy$/d' \
+        -e 's/reverse_proxy app:3000$/reverse_proxy app.chad-bot_default:3000/'
     printf '\n'
     cat "$site"
 } | docker exec -i "$caddy" sh -c 'cat > "$1"' sh "$remote"
@@ -49,4 +52,14 @@ docker exec "$caddy" caddy reload --config "$remote" --adapter caddyfile
 mv -T -- "$site" "$production/staging/site.caddy"
 [[ $(curl -fsS --noproxy '*' --resolve "$stage_host:443:127.0.0.1" \
     --retry 8 --retry-all-errors --retry-delay 4 --max-time 10 "$stage_url/health") == ok ]]
+for project in "$production" "$staging"; do
+    url=$(sed -n 's/^PUBLIC_URL=//p' "$project/current/image.env")
+    user=$(sed -n 's/^TELEGRAM_BOT_USERNAME=//p' "$project/current/image.env")
+    config=$(curl -fsS --noproxy '*' --resolve "${url#https://}:443:127.0.0.1" \
+        --max-time 10 "$url/api/config")
+    if [[ -z "$user" || "$config" != *'"botUrl":"https://t.me/'"$user"'"'* ]]; then
+        echo "Unexpected bot at $url/api/config" >&2
+        exit 1
+    fi
+done
 echo "Staging is ready at $stage_url"

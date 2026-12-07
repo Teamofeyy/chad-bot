@@ -9,7 +9,7 @@
 		# 150 MB attachment, 128 KiB of text and multipart framing.
 		max_size 150147456
 	}
-	reverse_proxy app:3000
+	reverse_proxy app.chad-bot_default:3000
 }
 
 import /etc/caddy/staging/*.caddy
