@@ -32,6 +32,7 @@ declare global {
 
 export type UploadPath = '/materials' | '/proposals';
 export const localPreview = process.env.NODE_ENV === 'development' && process.env.NEXT_PUBLIC_LOCAL_PREVIEW === '1';
+export const telegramSdkUrl = 'https://telegram.org/js/telegram-web-app.js';
 const failed = 'Не удалось отправить. Проверь интернет и попробуй ещё раз.';
 let loadingTelegram: Promise<TelegramWebApp | undefined> | undefined;
 
@@ -45,7 +46,7 @@ export function loadTelegram(): Promise<TelegramWebApp | undefined> {
   if (active) return Promise.resolve(active);
   loadingTelegram ??= new Promise((resolve) => {
     const script = document.createElement('script');
-    script.src = 'https://telegram.org/js/telegram-web-app.js';
+    script.src = telegramSdkUrl;
     const timeout = window.setTimeout(settle, 4_000);
     function settle() {
       window.clearTimeout(timeout);

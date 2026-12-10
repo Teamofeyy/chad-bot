@@ -2,7 +2,8 @@
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
-import { ApiError, api, errorMessage, getTelegram, json, loadTelegram, localPreview, openExternal, upload } from './api';
+import { preload } from 'react-dom';
+import { ApiError, api, errorMessage, getTelegram, json, loadTelegram, localPreview, openExternal, telegramSdkUrl, upload } from './api';
 import { searchCatalog } from './catalog-search';
 import { fileLabel } from './file-label';
 import { guide } from './guide';
@@ -31,12 +32,14 @@ const adminRoot: Screen = { name: 'admin', section: 'queue' };
 const originNames: Record<MaterialOrigin, string> = { proposal: 'Заявка', import: 'Импорт', manual: 'Добавлено вручную' };
 
 export default function MiniApp() {
+  if (!localPreview) preload(telegramSdkUrl, { as: 'script' });
+
   const [config, setConfig] = useState<AppConfig>({ maxUploadBytes: 150_000_000 });
   const [{ isAdmin, canManageAdmins }, setProfile] = useState<AppProfile>({ isAdmin: false, canManageAdmins: false });
   const [auth, setAuth] = useState<'waiting' | 'outside' | 'failed' | 'ready'>('waiting');
   const [subjects, setSubjects] = useState<CatalogSubject[]>([]);
   const [materials, setMaterials] = useState<FileCard[]>([]);
-  const [catalog, setCatalog] = useState<'waiting' | 'failed' | 'ready'>('waiting');
+  const [catalog, setCatalog] = useState<'waiting' | 'outside' | 'failed' | 'ready'>('waiting');
   const [stack, setStack] = useState<Screen[]>([screenRoot]);
   const [search, setSearch] = useState('');
   const [adminSearch, setAdminSearch] = useState('');
@@ -44,7 +47,7 @@ export default function MiniApp() {
   const scroll = useRef(new WeakMap<Screen, number>());
   const active = stack.at(-1) ?? screenRoot;
   const parent = stack.at(-2);
-  const canRestoreScroll = auth === 'ready' && (active.name !== 'catalog' || catalog === 'ready');
+  const canRestoreScroll = auth === 'ready' && catalog !== 'outside' && (active.name !== 'catalog' || catalog === 'ready');
 
   const loadConfig = useCallback(() => {
     json<AppConfig>('/config').then(setConfig).catch(() => {});
@@ -58,20 +61,20 @@ export default function MiniApp() {
       setMaterials(nextFiles);
       setCatalog('ready');
     } catch (error) {
-      setCatalog('failed');
-      if (error instanceof ApiError && error.status === 401) setAuth('outside');
+      setCatalog(error instanceof ApiError && error.status === 401 ? 'outside' : 'failed');
     }
   }, []);
 
   const signIn = useCallback(async () => {
     setAuth('waiting');
+    const profileRequest = json<AppProfile>('/me');
+    void loadCatalog();
     try {
-      const profile = await json<AppProfile>('/me');
+      const profile = await profileRequest;
       setProfile(profile);
       setAuth('ready');
       const initialProposal = new URLSearchParams(window.location.search).get('proposal');
       if (initialProposal && profile.isAdmin) setStack([screenRoot, adminRoot, { name: 'proposal', id: initialProposal }]);
-      await loadCatalog();
     } catch (error) {
       setAuth(error instanceof ApiError && error.status === 401 ? 'outside' : 'failed');
     }
@@ -160,7 +163,7 @@ export default function MiniApp() {
     setStack((current) => replace ? [next] : [...current, next]);
   }
 
-  if (auth === 'outside') return <main className="gate">
+  if (auth === 'outside' || catalog === 'outside') return <main className="gate">
     <Brand />
     <h1>Открой приложение через Telegram</h1>
     {config.botUrl ? <a className="button primary" href={config.botUrl}>Открыть бота</a> : <button className="button secondary" onClick={loadConfig}>Загрузить ссылку на бота</button>}
